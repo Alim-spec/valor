@@ -215,6 +215,7 @@ class Command(BaseCommand):
         # --- Portfolio events and distributions
         inv2 = investments['INV2']
         inv2.status = Investment.WRITTEN_OFF
+        inv2.resolved_on = date(2026, 6, 30)
         inv2.save()
         services.log(op, 'investment.status', inv2, fund=fund, before={'status': 'unrealised'},
                      after={'status': 'written_off'}, reason='Insolvency of portfolio company; valuation committee')
@@ -222,7 +223,7 @@ class Command(BaseCommand):
                                              Investment.REALISED)
         services.approve_distribution(ck, dist)
         services.propose_distribution(op, fund, investments['INV4'], date(2026, 10, 30), D('5000000'),
-                                      Investment.PARTIAL)
+                                      Investment.PARTIAL, cost_disposed=D('4500000'))
 
         # --- FAA quarterly cycle (FAA cl. 3.4-3.5, Annex C)
         quarters = [

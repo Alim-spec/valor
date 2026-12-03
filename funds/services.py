@@ -5,7 +5,7 @@ The engine never touches the database; these functions are the only bridge (ARC-
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from django.db import transaction
@@ -14,12 +14,12 @@ from django.utils import timezone
 from engine import ENGINE_VERSION
 from engine.admin_fees import FAA_SCHEDULE, days_overdue, late_interest, quarterly_invoice
 from engine.equalisation import Drawdown, equalise
-from engine.fees import apply_offset, fee_basis, quarterly_instalment, quarters_between
+from engine.fees import apply_offset, quarter_fee, quarters_between
 from engine.fx import AcquisitionCost, translate_investment, usd_acquisition_cost
 from engine.irr import preferred_return_outstanding, xirr
 from engine.money import ZERO, D, allocate, rnd
 from engine.waterfall import (
-    REALISED, UNREALISED, WRITTEN_OFF, LPState, clawback_exposure, distribute,
+    REALISED, RESOLVED, UNREALISED, WRITTEN_OFF, LPState, clawback_exposure, distribute, roc_hurdle,
 )
 
 from .models import Contribution, Distribution, Event, Fund, Investment, LedgerEntry, Partner
@@ -121,26 +121,48 @@ def lp_state(partner: Partner, *, exclude: Distribution | None = None) -> LPStat
     return st
 
 
-def lp_distributions_paid(partner: Partner, before: date | None = None):
+def lp_distributions_paid(partner: Partner, before: date | None = None, *, pref_tiers: bool = False):
+    """Approved distributions to the LP. pref_tiers=True keeps only tiers (i), (ii) and (iv),
+    the receipts that count towards the Preferred Return (LPA cl. 8.1(a)(ii))."""
     out = []
     for dist in Distribution.objects.filter(fund=partner.fund, state=Distribution.APPROVED).order_by('date', 'id'):
         r = dist.result['partners'].get(str(partner.pk))
         if r and (before is None or dist.date <= before):
-            out.append((dist.date, D(r['to_lp'])))
+            if pref_tiers:
+                amount = sum((D(r['tiers'][i]['lp']) for i in (0, 1, 3)), ZERO)
+            else:
+                amount = D(r['to_lp'])
+            out.append((dist.date, amount))
     return out
 
 
-def pref_accrued(partner: Partner, state: LPState, as_of: date) -> Decimal:
-    """Total preferred return accrued to as_of (PR-01): 8% IRR compounded annually, excluding
-    recallable contributions; equalisation entries count from their deemed dates, so an Additional
-    LP accrues as if admitted at the Initial Closing and earlier LPs only on what stayed theirs."""
-    terms = partner.fund.terms
-    flows = [(c.effective_date, c.amount_usd) for c in partner.contributions.filter(
-        funded_date__isnull=False, funded_date__lte=as_of, recallable=False)]
-    contributed = sum((a for _, a in flows), ZERO)
+def pref_accrued(partner: Partner, state: LPState, as_of: date, *, investment_id=None,
+                 statuses: dict | None = None, extra_distributions=(), terms=None) -> Decimal:
+    """Total Preferred Return accrued to as_of (PR-01, LPA cl. 8.1).
+
+    The 8% IRR runs only on the Contributions "in respect of the amounts specified in clause
+    8.2(b)(i)" — the return-of-capital hurdle of the distribution being made: (A) the Investment
+    distributed, (B) Investments fully realised or fully written off, (C) expenses incl. the fee.
+    investment_id=None gives the whole-fund view (every contribution), used for the clawback test.
+    Recallable contributions are excluded; equalisation entries count from their deemed dates, so
+    an Additional LP accrues as if admitted at the Initial Closing. Interest is capitalised at each
+    31 December (cl. 8.1(b)(ii)). extra_distributions: hypothetical earlier tier (i)/(ii)/(iv)
+    receipts (hypothetical liquidation in capital accounts)."""
+    terms = terms or partner.fund.terms
+    statuses = statuses or {}
+    flows = []
+    for c in partner.contributions.filter(funded_date__isnull=False, funded_date__lte=as_of, recallable=False):
+        if (investment_id is not None and c.purpose == Contribution.INVESTMENT and c.investment_id
+                and c.investment_id != investment_id and statuses.get(c.investment_id) not in RESOLVED):
+            continue    # capital in another unresolved Investment: not in this hurdle
+        flows.append((c.effective_date, c.amount_usd))
+    in_hurdle = sum((a for _, a in flows), ZERO)
+    if investment_id is not None:
+        in_hurdle = roc_hurdle(terms, state, investment_id, statuses)[0]
+    distributions = lp_distributions_paid(partner, as_of, pref_tiers=True) + list(extra_distributions)
     outstanding = preferred_return_outstanding(
-        flows, lp_distributions_paid(partner, as_of), contributed - state.roc_paid, as_of,
-        terms.hurdle_rate, terms.day_count,
+        flows, distributions, max(in_hurdle - state.roc_paid, ZERO), as_of,
+        terms.hurdle_rate, terms.day_count, terms.hurdle_compounding,
     )
     return rnd(outstanding + state.pref_paid)
 
@@ -163,9 +185,9 @@ def compute_distribution(fund: Fund, investment: Investment, on: date, gross: De
     totals = defaultdict(lambda: ZERO)
     for pk, p in lps.items():
         st = lp_state(p, exclude=exclude)
-        pref = pref_accrued(p, st, on)
+        pref = pref_accrued(p, st, on, investment_id=investment.pk, statuses=statuses, terms=terms)
         r = distribute(terms, st, slices[pk], investment_id=investment.pk, statuses=statuses, pref_accrued=pref)
-        exposure = clawback_exposure(terms, r.state, pref)
+        exposure = clawback_exposure(terms, r.state, pref_accrued(p, r.state, on, terms=terms))
         rows[str(pk)] = {
             'code': p.code, 'name': p.name, 'slice': str(slices[pk]), 'funding': str(funding[pk]),
             'hurdle': str(r.hurdle), 'hurdle_parts': {k: str(v) for k, v in r.hurdle_parts.items()},
@@ -192,11 +214,14 @@ def compute_distribution(fund: Fund, investment: Investment, on: date, gross: De
 
 
 @transaction.atomic
-def propose_distribution(user, fund, investment, on, gross, status_after) -> Distribution:
+def propose_distribution(user, fund, investment, on, gross, status_after, cost_disposed=ZERO) -> Distribution:
     terms, version = terms_of(fund)
     result = compute_distribution(fund, investment, on, gross, status_after)
+    if status_after != Investment.PARTIAL:
+        cost_disposed = ZERO        # full realisation / write-off drops the whole cost via resolved_on
     dist = Distribution.objects.create(
         fund=fund, investment=investment, date=on, gross_amount=D(gross), investment_status_after=status_after,
+        cost_disposed=D(cost_disposed or 0),
         result=result, terms_version=version, engine_version=ENGINE_VERSION, created_by=user,
     )
     log(user, 'distribution.proposed', dist, fund=fund, after={'gross': str(gross), 'investment': investment.code},
@@ -224,7 +249,9 @@ def approve_distribution(user, dist: Distribution) -> Distribution:
     inv = dist.investment
     before = inv.status
     inv.status = dist.investment_status_after
-    inv.save(update_fields=['status'])
+    if inv.status in (Investment.REALISED, Investment.WRITTEN_OFF) and not inv.resolved_on:
+        inv.resolved_on = dist.date
+    inv.save(update_fields=['status', 'resolved_on'])
     journal = f'DIST-{dist.pk}'
     fund = dist.fund
     LedgerEntry.objects.create(fund=fund, journal=journal, date=dist.date, account='Cash — proceeds receivable',
@@ -312,16 +339,20 @@ def capital_accounts(fund: Fund, as_of: date) -> list[CapitalAccount]:
                     ca.tiers[i] += D(r['tiers'][i]['lp'])
                 flows.append((dist.date, D(r['to_lp'])))
         st = lp_state(p)
-        ca.pref_accrued = pref_accrued(p, st, as_of)
+        ca.pref_accrued = pref_accrued(p, st, as_of, terms=terms)
         ca.clawback_exposure = clawback_exposure(terms, st, ca.pref_accrued)
+        hypothetical = []
         for inv in unrealised:
             share = funding[inv.pk].get(p.pk, ZERO)
             total = sum(funding[inv.pk].values(), ZERO)
             if not share or not fv[inv.pk]:
                 continue
             slice_ = rnd(fv[inv.pk] * share / total)
-            r = distribute(terms, st, slice_, investment_id=inv.pk, statuses={**statuses, inv.pk: REALISED},
-                           pref_accrued=ca.pref_accrued)
+            sts = {**statuses, inv.pk: REALISED}
+            pref = pref_accrued(p, st, as_of, investment_id=inv.pk, statuses=sts,
+                                extra_distributions=hypothetical, terms=terms)
+            r = distribute(terms, st, slice_, investment_id=inv.pk, statuses=sts, pref_accrued=pref)
+            hypothetical.append((as_of, r.tier(1).to_lp + r.tier(2).to_lp + r.tier(4).to_lp))
             ca.nav += r.to_lp
             ca.accrued_carry += r.to_cir
             st = r.state
@@ -374,6 +405,13 @@ def fee_schedule(fund: Fund, upto: date, fee_income: dict | None = None) -> list
     lps = waterfall_partners(fund)
     rows = []
     carried = {p.pk: ZERO for p in lps}
+    # Organisational Expenses above the cap reduce future Management Fee (cl. 6.4(c)): credited
+    # pro rata to Commitments as an offset balance from the first instalment, never below zero.
+    excess = org_expenses_excess(fund, terms)
+    if excess:
+        comm0 = commitments(fund)
+        for pk, amt in allocate(excess, {p.pk: comm0.get(p.pk, ZERO) for p in lps}).items():
+            carried[pk] += amt
     for q_start, q_end in quarters_between(fund.initial_closing, upto):
         comm = commitments(fund, q_end)
         shares = allocate(D(fee_income.get(q_start, 0)), {p.pk: comm.get(p.pk, ZERO) for p in lps})
@@ -382,12 +420,11 @@ def fee_schedule(fund: Fund, upto: date, fee_income: dict | None = None) -> list
             if not c:
                 continue
             admitted = p.commitments.order_by('date').first().date
-            net_cost = _net_invested_cost(p, q_start)
-            basis = fee_basis(terms, q_start, fund.initial_closing, c, net_cost)
+            net_cost = _net_invested_cost(p, q_start - timedelta(days=1))
             # Fee before an Additional LP's admission is collected as fee equalisation (EQL-02);
             # from admission it pays the regular instalments.
-            gross = quarterly_instalment(terms, basis.amount, q_start, q_end,
-                                         from_date=max(fund.initial_closing, admitted))
+            gross, basis = quarter_fee(terms, q_start, q_end, fund.initial_closing, c, net_cost,
+                                       from_date=max(fund.initial_closing, admitted))
             off = apply_offset(terms, gross, shares.get(p.pk, ZERO), carried[p.pk])
             carried[p.pk] = off.carried_forward
             rows.append({'quarter': q_start, 'quarter_end': q_end, 'partner': p, 'basis': basis,
@@ -396,18 +433,41 @@ def fee_schedule(fund: Fund, upto: date, fee_income: dict | None = None) -> list
     return rows
 
 
+def org_expenses_excess(fund: Fund, terms) -> Decimal:
+    """Organisational Expenses above the cap: higher of 0,5% of aggregate Commitments and USD 2m."""
+    total_comm = sum(commitments(fund).values(), ZERO)
+    cap = max(rnd(total_comm * terms.org_expenses_cap_pct), terms.org_expenses_cap_floor)
+    return max(D(fund.organisational_expenses) - cap, ZERO)
+
+
 def _net_invested_cost(partner, as_of) -> Decimal:
-    total = ZERO
+    """Contributions funding Acquisition Costs less the cost of Investments disposed of (in whole
+    or in part) or fully written off, as at `as_of` — the end of the most recent quarter
+    (cl. 9.3(a)(ii)). Uses the history (resolution dates, partial disposals), not today's status."""
+    by_inv = defaultdict(lambda: ZERO)
     for c in partner.contributions.filter(purpose=Contribution.INVESTMENT, funded_date__isnull=False,
-                                          funded_date__lte=as_of).select_related('investment'):
-        if c.investment and c.investment.status not in (Investment.REALISED, Investment.WRITTEN_OFF):
-            total += c.amount_usd
+                                          funded_date__lte=as_of, investment__isnull=False):
+        by_inv[c.investment_id] += c.amount_usd
+    total = ZERO
+    for inv in Investment.objects.filter(pk__in=list(by_inv)):
+        cost = by_inv[inv.pk]
+        if inv.resolved_on and inv.resolved_on <= as_of:
+            continue
+        disposed = ZERO
+        all_funding = funding_by_partner(inv)
+        inv_total = sum(all_funding.values(), ZERO)
+        for d in inv.distributions.filter(state=Distribution.APPROVED, date__lte=as_of):
+            disposed += D(d.cost_disposed)
+        if disposed and inv_total:
+            cost -= rnd(disposed * by_inv[inv.pk] / inv_total)
+        total += max(cost, ZERO)
     return total
 
 
 # ---------- Equalisation preview ----------
 
-def equalisation_preview(fund: Fund, new_lp: str, new_commitment: Decimal, admission: date):
+def equalisation_preview(fund: Fund, new_lp: str, new_commitment: Decimal, admission: date,
+                         interest_rate: Decimal | None = None):
     terms, _ = terms_of(fund)
     lps = waterfall_partners(fund)
     comm = commitments(fund, admission)
@@ -417,11 +477,12 @@ def equalisation_preview(fund: Fund, new_lp: str, new_commitment: Decimal, admis
         # capital drawn for investments and expenses; the fee is equalised separately (leg 3)
         if c.partner.kind in WATERFALL_KINDS and c.purpose != Contribution.FEE:
             by_dd[c.drawdown_no][c.partner.code] = by_dd[c.drawdown_no].get(c.partner.code, ZERO) + c.amount_usd
-            dates.setdefault(c.drawdown_no, c.effective_date)
+            # interest runs from the due date in the existing LPs' Drawdown Notice (cl. 5.2(b)(ii))
+            dates.setdefault(c.drawdown_no, c.deemed_date or c.due_date)
     drawdowns = [Drawdown(dates[n], by_dd[n]) for n in sorted(by_dd)]
     return equalise(terms, commitments={p.code: comm.get(p.pk, ZERO) for p in lps if comm.get(p.pk)},
                     drawdowns=drawdowns, new_lp=new_lp, new_commitment=D(new_commitment),
-                    admission_date=admission, initial_closing=fund.initial_closing)
+                    admission_date=admission, initial_closing=fund.initial_closing, interest_rate=interest_rate)
 
 
 # ---------- FAA billing ----------

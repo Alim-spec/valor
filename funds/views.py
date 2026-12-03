@@ -125,7 +125,14 @@ def _parse_distribution_form(request, fund):
     status = request.POST.get('status')
     if status not in dict(Investment.STATUSES):
         errors.append('Choose the status after distribution')
-    return inv, on, gross, status, errors
+    try:
+        cost_disposed = D(request.POST.get('cost_disposed') or '0')
+        if cost_disposed < 0:
+            raise InvalidOperation
+    except (InvalidOperation, ValueError):
+        cost_disposed = D(0)
+        errors.append('Cost disposed must be zero or positive')
+    return inv, on, gross, status, cost_disposed, errors
 
 
 def distributions(request):
@@ -135,14 +142,15 @@ def distributions(request):
     if request.method == 'POST':
         if not in_group(request.user, ADMINISTRATOR):
             return HttpResponseForbidden('Administrator role required')
-        inv, on, gross, status, errors = _parse_distribution_form(request, fund)
+        inv, on, gross, status, cost_disposed, errors = _parse_distribution_form(request, fund)
         form = {'investment': request.POST.get('investment'), 'date': request.POST.get('date'),
-                'gross': request.POST.get('gross'), 'status': status}
+                'gross': request.POST.get('gross'), 'status': status,
+                'cost_disposed': request.POST.get('cost_disposed')}
         for e in errors:
             messages.error(request, e)
         if not errors:
             if request.POST.get('action') == 'submit':
-                dist = services.propose_distribution(request.user, fund, inv, on, gross, status)
+                dist = services.propose_distribution(request.user, fund, inv, on, gross, status, cost_disposed)
                 messages.success(request, f'Distribution #{dist.pk} submitted for four-eyes approval')
                 return redirect('distribution', pk=dist.pk)
             preview = services.compute_distribution(fund, inv, on, gross, status)
@@ -205,12 +213,14 @@ def fees(request):
 def equalisation(request):
     fund = fund_or_404()
     form = {'name': request.GET.get('name', 'LP04'), 'commitment': request.GET.get('commitment', '50000000'),
-            'admission': request.GET.get('admission', today().isoformat())}
+            'admission': request.GET.get('admission', today().isoformat()),
+            'rate': request.GET.get('rate', '')}
     statement = error = None
     try:
+        rate = D(form['rate']) / 100 if form['rate'].strip() else None
         statement = services.equalisation_preview(
             fund, form['name'], D(form['commitment']),
-            datetime.strptime(form['admission'], '%Y-%m-%d').date())
+            datetime.strptime(form['admission'], '%Y-%m-%d').date(), interest_rate=rate)
     except (InvalidOperation, ValueError, ZeroDivisionError) as e:
         error = str(e)
     return render(request, 'funds/equalisation.html', {'form': form, 's': statement, 'error': error})

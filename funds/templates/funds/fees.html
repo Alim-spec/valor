@@ -11,7 +11,7 @@
     {% for r in q.rows %}
     <tr>
       <td>{{ r.partner.code }} {{ r.partner.name }}</td>
-      <td>{% if r.basis.kind == 'commitment' %}{% t "Commitment basis" %}{% else %}{% t "Net invested cost" %}{% endif %} {{ r.basis.amount|money:0 }}</td>
+      <td>{% if r.basis.kind == 'commitment' %}{% t "Commitment basis" %}{% elif r.basis.kind == 'switch' %}{% t "Commitment → net invested cost" %} {{ r.basis.switch_date|date:"d.m.Y" }},{% else %}{% t "Net invested cost" %}{% endif %} {{ r.basis.amount|money:0 }}</td>
       <td class="n">{{ r.gross|money }}</td>
       <td class="n">{% if r.offset %}−{{ r.offset|money }}{% else %}0,00{% endif %}</td>
       <td class="n"><strong>{{ r.net|money }}</strong></td>

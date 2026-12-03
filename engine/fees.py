@@ -88,6 +88,26 @@ def quarterly_instalment(terms: FundTerms, basis: Decimal, q_start: date, q_end:
     return rnd(annual / 4 * D(days) / D(q_days), terms.rounding_scale)
 
 
+def quarter_fee(terms: FundTerms, q_start: date, q_end: date, initial_closing: date,
+                commitment: Decimal, net_invested_cost: Decimal, *, from_date: date | None = None,
+                suspensions: list[tuple[date, date]] = (), to_date: date | None = None) -> tuple[Decimal, FeeBasis]:
+    """One quarter's instalment with the life-cycle switch applied by day (cl. 9.3(a)): days before
+    the 5th anniversary are charged on Commitment, days from it on net invested cost. The quarter
+    containing the anniversary is split pro rata to days; other quarters are a single basis."""
+    switch = add_years(initial_closing, terms.fee_basis_switch_years)
+    if switch <= q_start:
+        b = FeeBasis(D(net_invested_cost), 'net_invested_cost', switch)
+        return quarterly_instalment(terms, b.amount, q_start, q_end, from_date, suspensions, to_date), b
+    if switch > q_end:
+        b = FeeBasis(D(commitment), 'commitment', switch)
+        return quarterly_instalment(terms, b.amount, q_start, q_end, from_date, suspensions, to_date), b
+    before = quarterly_instalment(terms, commitment, q_start, q_end, from_date, suspensions,
+                                  min(to_date, switch) if to_date else switch)
+    after = quarterly_instalment(terms, net_invested_cost, q_start, q_end,
+                                 max(from_date, switch) if from_date else switch, suspensions, to_date)
+    return before + after, FeeBasis(D(net_invested_cost), 'switch', switch)
+
+
 def daily_accrual(terms: FundTerms, basis: Decimal, days: int) -> Decimal:
     return rnd(D(basis) * terms.mgmt_fee_rate * D(days) / D(terms.day_count), terms.rounding_scale)
 

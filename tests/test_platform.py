@@ -171,3 +171,45 @@ def test_late_lp_is_equalised_as_if_admitted_at_initial_closing(demo):
     assert eq.exists() and all(c.deemed_date < c.funded_date for c in eq)
     lines = LedgerEntry.objects.filter(journal='EQL-LP03')
     assert sum(e.debit for e in lines) == sum(e.credit for e in lines) > 0
+
+
+# ---------- LPA review 03.12.2026 ----------
+
+def test_pref_runs_only_on_capital_in_the_hurdle(demo):
+    """LPA cl. 8.1(a)(i): the 8% runs on the contributions behind the cl. 8.2(b)(i) amounts only —
+    capital sitting in other unresolved Investments earns no preferred return in this distribution."""
+    lp = demo.partners.get(code='LP01')
+    first = Distribution.objects.get(state=Distribution.APPROVED)      # INV1 exit, 30.09.2026
+    st = services.lp_state(lp, exclude=first)
+    on = date(2026, 9, 29)
+    statuses = services.fund_statuses(demo, {first.investment_id: 'realised'})
+    deal = services.pref_accrued(lp, st, on, investment_id=first.investment_id, statuses=statuses)
+    whole = services.pref_accrued(lp, st, on)
+    assert 0 < deal < whole
+
+
+def test_partial_disposal_and_history_drive_the_fee_basis(demo, users):
+    """LPA cl. 9.3(a)(ii): net invested cost drops disposed cost — written-off INV2 from its
+    write-off date, a partial sale by the cost disposed — as at the end of the previous quarter."""
+    lp = demo.partners.get(code='LP01')
+    before = services._net_invested_cost(lp, date(2026, 6, 29))
+    after_writeoff = services._net_invested_cost(lp, date(2026, 6, 30))
+    inv2_share = sum(c.amount_usd for c in lp.contributions.filter(investment__code='INV2'))
+    assert before - after_writeoff == inv2_share > 0
+    draft = Distribution.objects.get(state=Distribution.DRAFT)
+    assert draft.cost_disposed == D('4500000')
+    services.approve_distribution(users['checker'], draft)
+    inv4 = demo.investments.get(code='INV4')
+    share = services.funding_by_partner(inv4)[lp.pk] / sum(services.funding_by_partner(inv4).values())
+    drop = services._net_invested_cost(lp, date(2026, 10, 29)) - services._net_invested_cost(lp, date(2026, 10, 31))
+    assert abs(drop - D('4500000') * share) <= D('0.01')
+
+
+def test_org_expenses_above_cap_reduce_future_fee(demo):
+    """Organisational Expenses Cap = max(0,5% of Commitments, USD 2m); the excess offsets the fee."""
+    base = services.fee_schedule(demo, date(2026, 3, 31))
+    demo.organisational_expenses = D('2300000')          # cap here is USD 2m: excess 300 000
+    demo.save()
+    rows = services.fee_schedule(demo, date(2026, 3, 31))
+    assert sum(r['net'] for r in base) - sum(r['net'] for r in rows) == D('300000.00')
+    assert all(r['net'] >= 0 for r in rows)

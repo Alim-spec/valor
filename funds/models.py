@@ -39,6 +39,10 @@ class Fund(models.Model):
     target_size = models.DecimalField(**MONEY, null=True, blank=True)
     min_commitment = models.DecimalField(**MONEY, null=True, blank=True)
     units_outstanding = models.DecimalField(max_digits=20, decimal_places=6, default=Decimal('0'))
+    organisational_expenses = models.DecimalField(
+        **MONEY, default=Decimal('0'),
+        help_text='Organisational Expenses borne by the Partnership, USD; the excess over the cap '
+                  'reduces future Management Fee (LPA cl. 6.4(c))')
 
     def __str__(self):
         return f'{self.code} — {self.name}'
@@ -126,6 +130,9 @@ class Investment(models.Model):
     currency = models.CharField(max_length=3, default='USD')
     acquired = models.DateField()
     status = models.CharField(max_length=12, choices=STATUSES, default=UNREALISED)
+    resolved_on = models.DateField(null=True, blank=True,
+                                   help_text='Date the Investment was fully realised or fully written off; '
+                                             'the fee basis drops its cost from the next quarter (LPA cl. 9.3(a)(ii))')
     fair_value_local = models.DecimalField(**MONEY, default=Decimal('0'))
     closing_rate = models.DecimalField(**RATE, default=Decimal('1'), help_text='local per 1 USD')
 
@@ -178,6 +185,9 @@ class Distribution(models.Model):
     gross_amount = models.DecimalField(**MONEY)
     investment_status_after = models.CharField(max_length=12, choices=Investment.STATUSES)
     in_kind = models.BooleanField(default=False)
+    cost_disposed = models.DecimalField(
+        **MONEY, default=Decimal('0'),
+        help_text='USD Acquisition Cost disposed of by a partial realisation (LPA cl. 9.3(a)(ii))')
     state = models.CharField(max_length=10, choices=STATES, default=DRAFT)
     result = models.JSONField(help_text='Per-LP tier allocation from the engine')
     terms_version = models.PositiveIntegerField()

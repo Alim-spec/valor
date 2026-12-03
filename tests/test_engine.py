@@ -121,3 +121,42 @@ def test_fast_xirr_matches_exhaustive_search(flows):
 def test_xirr_nets_same_day_flows():
     a = [(date(2026, 1, 1), D(-60)), (date(2026, 1, 1), D(-40)), (date(2027, 1, 1), D(110))]
     assert xirr(a) == xirr([(date(2026, 1, 1), D(-100)), (date(2027, 1, 1), D(110))]) == D('0.100000')
+
+
+# ---------- LPA review 03.12.2026 ----------
+
+def test_pref_compounds_at_each_calendar_year_end():
+    """LPA cl. 8.1(b)(ii): simple within the calendar year, capitalised at 31 December."""
+    from engine.irr import CALENDAR_YEAR, growth
+    g = growth(D('0.08'), date(2026, 7, 1), date(2027, 7, 1), 365, CALENDAR_YEAR)
+    assert g == (1 + D('0.08') * 184 / 365) * (1 + D('0.08') * 181 / 365)
+    # a whole calendar year grows by exactly 8%
+    assert growth(D('0.08'), date(2027, 1, 1), date(2028, 1, 1), 365, CALENDAR_YEAR) == D('1.08')
+
+
+def test_equalisation_interest_compounds_annually_and_gp_can_waive():
+    """LPA cl. 5.2(b)(ii): 8% p.a. compounded annually; the GP may waive or raise the rate."""
+    from engine.config import VCPEF_TERMS as T
+    from engine.equalisation import Drawdown, equalise
+    kw = dict(commitments={'A': D('10000000')}, drawdowns=[Drawdown(date(2026, 1, 15), {'A': D('2000000')})],
+              new_lp='B', new_commitment=D('10000000'), admission_date=date(2028, 1, 15),
+              initial_closing=date(2026, 1, 15))
+    st = equalise(T, **kw)
+    # 730 days = 2 x 365: 1 000 000 x (1,08^2 - 1) = 166 400, not 160 000 simple
+    assert st.interest == {'A': D('166400.00')}
+    assert equalise(T, interest_rate=D(0), **kw).interest == {'A': D('0.00')}
+    assert equalise(T, interest_rate=D('0.10'), **kw).interest == {'A': D('210000.00')}
+
+
+def test_fee_quarter_containing_5th_anniversary_is_split_by_day():
+    """LPA cl. 9.3(a): Commitment basis up to the anniversary, net invested cost from it."""
+    from engine.config import VCPEF_TERMS as T
+    from engine.fees import quarter_fee
+    fee, basis = quarter_fee(T, date(2031, 1, 1), date(2031, 3, 31), date(2026, 2, 15),
+                             D('10000000'), D('6000000'))
+    # 45 days at 200 000 p.a. (50 000 per quarter) + 45 days at 120 000 p.a. (30 000 per quarter), of 90
+    assert fee == D('25000.00') + D('15000.00')
+    assert basis.kind == 'switch' and basis.switch_date == date(2031, 2, 15)
+    fee, basis = quarter_fee(T, date(2031, 4, 1), date(2031, 6, 30), date(2026, 2, 15),
+                             D('10000000'), D('6000000'))
+    assert fee == D('30000.00') and basis.kind == 'net_invested_cost'

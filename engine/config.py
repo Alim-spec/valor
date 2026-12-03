@@ -18,7 +18,7 @@ class FundTerms:
     # Waterfall (cl. 8.1-8.2)
     waterfall_type: str = DEAL_BY_DEAL
     hurdle_rate: Decimal = D('0.08')            # preferred return, cl. 8.1
-    hurdle_compounding: str = 'annual'          # IRR compounded annually
+    hurdle_compounding: str = 'calendar_year'   # cl. 8.1(b)(ii): compounded at the end of each calendar year
     day_count: int = 365                        # actual/365
     catch_up_rate: Decimal = D('1')             # 1 = full catch-up, cl. 8.2(b)(iii)
     carry_rate: Decimal = D('0.20')             # 80/20 residual split, cl. 8.2(b)(iv)
@@ -28,9 +28,14 @@ class FundTerms:
     mgmt_fee_rate: Decimal = D('0.02')
     fee_basis_switch_years: int = 5             # commitment -> net invested cost
     fee_offset_rate: Decimal = D('1')           # 100% offset of Fee Income, cl. 9.4
+    # Organisational Expenses Cap: higher of 0,5% of aggregate Commitments and USD 2m;
+    # the excess reduces future Management Fee (definitions, cl. 6.4(c))
+    org_expenses_cap_pct: Decimal = D('0.005')
+    org_expenses_cap_floor: Decimal = D('2000000')
     # Equalisation (cl. 5, 9.3(c)(ii))
-    equalisation_interest_rate: Decimal = D('0.08')
+    equalisation_interest_rate: Decimal = D('0.08')       # cl. 5.2(b)(ii), compounded annually
     fee_equalisation_interest_rate: Decimal = D('0.08')
+    equalisation_compounding: str = 'annual'
     # Currency and rounding (ARC-06)
     base_currency: str = 'USD'
     rounding_scale: Decimal = D('0.01')
@@ -44,7 +49,8 @@ class FundTerms:
         'carry_split': 'LPA cl. 8.2(c)',
         'fee': 'LPA cl. 9.3',
         'offset': 'LPA cl. 9.4',
-        'equalisation': 'LPA cl. 5, 9.3(c)(ii)',
+        'equalisation': 'LPA cl. 5.2, 9.3(c)(ii)',
+        'org_expenses': 'LPA def. Organisational Expenses Cap, cl. 6.4(c)',
         'fx': 'LPA cl. 4.2, 9.3(c)(i)',
         'clawback': 'LPA cl. 15.4',
     })
