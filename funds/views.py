@@ -12,13 +12,12 @@ from django.views.decorators.http import require_POST
 
 from engine import ENGINE_VERSION
 from engine.money import D
-from engine.sla import FAA_SLA, KZ_HOLIDAYS_2026_2027, BusinessCalendar, assess_nav_error, quarter_timeline
+from engine.sla import FAA_SLA, assess_nav_error, quarter_timeline
 
 from . import golden, services
 from .i18n import translate
 from .models import AdminInvoice, Distribution, Event, Fund, Investment, LedgerEntry, Partner
 
-CAL = BusinessCalendar(KZ_HOLIDAYS_2026_2027)
 ADMINISTRATOR, APPROVER = 'Administrator', 'Approver'
 
 
@@ -70,7 +69,7 @@ def dashboard(request):
     q = fund.quarters.first()
     timeline = None
     if q and q.inputs_received:
-        timeline = quarter_timeline(CAL, FAA_SLA, quarter_end=q.quarter_end, inputs_received=q.inputs_received,
+        timeline = quarter_timeline(services.business_calendar(), FAA_SLA, quarter_end=q.quarter_end, inputs_received=q.inputs_received,
                                     draft_issued=q.draft_issued, gp_approved=q.gp_approved)
     return render(request, 'funds/dashboard.html', {
         'summary': summary, 't': summary['totals'], 'as_of': as_of, 'pending': pending,
@@ -171,6 +170,7 @@ def distribution(request, pk):
         'can_approve': in_group(request.user, APPROVER) and dist.created_by_id != request.user.pk
         and dist.state == Distribution.DRAFT,
         'ledger': LedgerEntry.objects.filter(journal=f'DIST-{dist.pk}').select_related('partner'),
+        'overdue': services.overdue_admin_invoices(fund, today()) if dist.state == Distribution.DRAFT else [],
     })
 
 
@@ -182,11 +182,14 @@ def distribution_decide(request, pk):
         return HttpResponseForbidden('Approver role required')
     try:
         if request.POST.get('action') == 'approve':
-            services.approve_distribution(request.user, dist)
+            services.approve_distribution(request.user, dist, override_reason=request.POST.get('reason', ''))
             messages.success(request, 'Approved and posted to the ledger')
         else:
             services.reject_distribution(request.user, dist, request.POST.get('reason') or 'Rejected by checker')
             messages.info(request, 'Rejected')
+    except services.FeesSenior:
+        messages.error(request, translate('Past-due Valor invoice: write the reason in the field to approve anyway '
+                                          '(FAA cl. 9.9)', getattr(request, 'lang', 'en')))
     except (services.SegregationOfDuties, ValueError) as e:
         messages.error(request, str(e))
     return redirect('distribution', pk=pk)
@@ -229,15 +232,16 @@ def equalisation(request):
 def service_levels(request):
     fund = fund_or_404()
     rows = []
+    cal = services.business_calendar()
     for q in fund.quarters.all():
         tl = None
         if q.inputs_received:
-            tl = quarter_timeline(CAL, FAA_SLA, quarter_end=q.quarter_end, inputs_received=q.inputs_received,
+            tl = quarter_timeline(cal, FAA_SLA, quarter_end=q.quarter_end, inputs_received=q.inputs_received,
                                   draft_issued=q.draft_issued, gp_approved=q.gp_approved)
         errors = []
         for e in q.nav_errors.all():
             errors.append({'e': e, 'a': assess_nav_error(
-                CAL, FAA_SLA, published=e.published_nav_per_unit, recomputed=e.recomputed_nav_per_unit,
+                cal, FAA_SLA, published=e.published_nav_per_unit, recomputed=e.recomputed_nav_per_unit,
                 threshold=fund.terms.nav_materiality, discovered=e.discovered, notified=e.gp_notified)})
         rows.append({'q': q, 'tl': tl, 'errors': errors})
     return render(request, 'funds/service_levels.html', {'rows': rows, 'sla': FAA_SLA, 'today': today()})
@@ -247,11 +251,11 @@ def billing(request):
     fund = fund_or_404()
     as_of = today()
     invoices = [services.invoice_view(i, as_of) for i in fund.admin_invoices.all()]
-    last = fund.quarters.filter(nav__isnull=False, gp_approved__isnull=False).first()
-    nav = last.nav if last else D(0)
-    lps = fund.partners.filter(kind=Partner.LP).count()
-    draft = services.draft_admin_invoice(fund, nav, notices=lps)
-    return render(request, 'funds/billing.html', {'invoices': invoices, 'draft': draft, 'nav': nav, 'last': last})
+    nxt = services.next_admin_invoice(fund, as_of)
+    return render(request, 'funds/billing.html', {
+        'invoices': invoices, 'draft': nxt['draft'], 'nav': nxt['nav'], 'last': nxt['nav_quarter'], 'next': nxt,
+        'cpi': services.next_cpi_anniversary(fund, as_of), 'indexations': fund.fee_indexations.all(),
+        'effective': services.faa_effective(fund)})
 
 
 def acceptance(request):

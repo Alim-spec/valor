@@ -14,6 +14,7 @@
 {% if dist.state == 'draft' %}
 <div class="card">
   {% if can_approve %}
+  {% if overdue %}<p class="msgs"><span class="warning">{% t "Valor fees rank senior to distributions (FAA cl. 9.9). Past-due invoices:" %} {% for i in overdue %}{{ i.number }}{% if not forloop.last %}, {% endif %}{% endfor %}. {% t "To approve anyway, write the reason in the field — it goes to the audit log." %}</span></p>{% endif %}
   <form method="post" action="{% url 'distribution_decide' dist.pk %}" class="inline">
     {% csrf_token %}
     <button class="btn ok" name="action" value="approve">{% t "Approve" %}</button>

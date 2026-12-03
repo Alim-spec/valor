@@ -4,7 +4,7 @@ Distinct from the LPA management fee. Ranks senior to distributions and carry.
 """
 
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from .money import ZERO, D, rnd
@@ -44,8 +44,9 @@ class TierPick:
 def admin_fee_tier(schedule: AdminFeeSchedule, nav: Decimal) -> TierPick:
     nav = D(nav)
     lower = ZERO
-    for upper, fee in schedule.tiers:
-        if nav < upper:
+    for i, (upper, fee) in enumerate(schedule.tiers):
+        top = i == len(schedule.tiers) - 1
+        if nav < upper or (top and nav == upper):        # Annex B 1.1: top tier is 100m-500m inclusive
             return TierPick(fee, f'{lower / 1000000:.0f}m – {upper / 1000000:.0f}m', False)
         lower = upper
     return TierPick(schedule.tiers[-1][1], f'> {lower / 1000000:.0f}m', nav > schedule.renegotiation_above)
@@ -55,6 +56,19 @@ def cpi_escalate(schedule: AdminFeeSchedule, annual: Decimal, cpi_change: Decima
     """Annual CPI-U escalation: upward only, capped (ADM-03)."""
     factor = min(max(D(cpi_change), ZERO), schedule.cpi_cap)
     return rnd(D(annual) * (1 + factor))
+
+
+def escalated_annual(schedule: AdminFeeSchedule, annual: Decimal, cpi_changes=()) -> Decimal:
+    """Recurring fee after every anniversary indexation so far, compounded (Annex B 7.1-7.4)."""
+    out = D(annual)
+    for change in cpi_changes:
+        out = cpi_escalate(schedule, out, change)
+    return out
+
+
+def is_full_quarter(start: date, end: date) -> bool:
+    return (start.day == 1 and start.month in (1, 4, 7, 10)
+            and (end + timedelta(days=1)).day == 1 and end.month == start.month + 2)
 
 
 def late_interest(schedule: AdminFeeSchedule, amount: Decimal, days_overdue: int) -> Decimal:
@@ -95,12 +109,24 @@ class Invoice:
 
 def quarterly_invoice(schedule: AdminFeeSchedule, *, approved_nav: Decimal, annual_override: Decimal | None = None,
                       notices: int = 0, onboardings: int = 0, hours: Decimal = ZERO,
-                      disbursements: Decimal = ZERO, include_establishment: bool = False) -> Invoice:
-    """Quarterly-in-advance invoice on the most recently approved NAV (ADM-01, ADM-02)."""
+                      disbursements: Decimal = ZERO, include_establishment: bool = False,
+                      period_start: date | None = None, period_end: date | None = None,
+                      cpi_changes=()) -> Invoice:
+    """Quarterly-in-advance invoice on the most recently approved NAV (ADM-01, ADM-02).
+    The fee accrues daily (Annex B 1.2): a full calendar quarter is annual / 4, a shorter period
+    (first period from the Effective Date, last period) is annual x days / 365. Capital-activity,
+    onboarding, hourly and disbursement lines are for the previous period, in arrears (cl. 9.3)."""
     tier = admin_fee_tier(schedule, approved_nav)
     annual = D(annual_override) if annual_override is not None else tier.annual
-    lines = [InvoiceLine('ADMIN', f'Administration fee, quarter in advance (AUM tier {tier.label})',
-                         D(1), rnd(annual / 4), rnd(annual / 4))]
+    annual = escalated_annual(schedule, annual, cpi_changes)
+    if period_start and period_end and not is_full_quarter(period_start, period_end):
+        days = (period_end - period_start).days + 1
+        admin = rnd(annual * D(days) / D(365))
+        what = f'Administration fee, {days} days in advance (AUM tier {tier.label})'
+    else:
+        admin = rnd(annual / 4)
+        what = f'Administration fee, quarter in advance (AUM tier {tier.label})'
+    lines = [InvoiceLine('ADMIN', what, D(1), admin, admin)]
     if include_establishment:
         lines.append(InvoiceLine('ESTAB', 'Establishment fee (Effective Date)', D(1),
                                  schedule.establishment_fee, schedule.establishment_fee))
@@ -118,5 +144,8 @@ def quarterly_invoice(schedule: AdminFeeSchedule, *, approved_nav: Decimal, annu
                                  D(disbursements), D(disbursements)))
     subtotal = sum((line.amount for line in lines), ZERO)
     vat = rnd(subtotal * schedule.vat_rate)
-    notes = ('AUM above USD 500m: renegotiation required',) if tier.renegotiate else ()
-    return Invoice(tuple(lines), subtotal, vat, subtotal + vat, tier, notes)
+    notes = ['AUM above USD 500m: renegotiation required'] if tier.renegotiate else []
+    if annual != (D(annual_override) if annual_override is not None else tier.annual):
+        notes.append('CPI-indexed (Annex B 7)')
+    return Invoice(tuple(lines), subtotal, vat, subtotal + vat, TierPick(annual, tier.label, tier.renegotiate),
+                   tuple(notes))

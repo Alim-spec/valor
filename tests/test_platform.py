@@ -60,7 +60,7 @@ def test_maker_cannot_approve(demo, users):
     dist = Distribution.objects.get(state=Distribution.DRAFT)
     with pytest.raises(services.SegregationOfDuties):
         services.approve_distribution(users['operator'], dist)
-    services.approve_distribution(users['checker'], dist)
+    services.approve_distribution(users['checker'], dist, override_reason='GP confirmed payment in transit')
     dist.refresh_from_db()
     assert dist.state == Distribution.APPROVED
     assert dist.investment.status == Investment.PARTIAL
@@ -198,7 +198,7 @@ def test_partial_disposal_and_history_drive_the_fee_basis(demo, users):
     assert before - after_writeoff == inv2_share > 0
     draft = Distribution.objects.get(state=Distribution.DRAFT)
     assert draft.cost_disposed == D('4500000')
-    services.approve_distribution(users['checker'], draft)
+    services.approve_distribution(users['checker'], draft, override_reason='test')
     inv4 = demo.investments.get(code='INV4')
     share = services.funding_by_partner(inv4)[lp.pk] / sum(services.funding_by_partner(inv4).values())
     drop = services._net_invested_cost(lp, date(2026, 10, 29)) - services._net_invested_cost(lp, date(2026, 10, 31))
@@ -213,3 +213,42 @@ def test_org_expenses_above_cap_reduce_future_fee(demo):
     rows = services.fee_schedule(demo, date(2026, 3, 31))
     assert sum(r['net'] for r in base) - sum(r['net'] for r in rows) == D('300000.00')
     assert all(r['net'] >= 0 for r in rows)
+
+
+# ---------- FAA review 03.12.2026 ----------
+
+def test_valor_fees_rank_senior_to_distributions(demo, users):
+    """FAA cl. 9.9: with a Valor invoice past due, approval needs a reason, which is logged."""
+    from funds.models import AdminInvoice
+    dist = Distribution.objects.get(state=Distribution.DRAFT)
+    assert services.overdue_admin_invoices(demo, date(2026, 12, 3))
+    with pytest.raises(services.FeesSenior):
+        services.approve_distribution(users['checker'], dist)
+    services.approve_distribution(users['checker'], dist, override_reason='GP instruction 03.12')
+    assert Event.objects.filter(action='distribution.fees_senior_override', reason='GP instruction 03.12').exists()
+    AdminInvoice.objects.update(paid=date(2026, 11, 1))
+    assert services.overdue_admin_invoices(demo, date(2026, 12, 3)) == []
+
+
+def test_capital_activity_fee_counts_actual_notices(demo):
+    """Annex B 3.1-3.2: USD 250 per investor per notice actually issued, not per LP every quarter."""
+    from funds.models import Contribution
+    q = (date(2025, 1, 1), date(2025, 3, 31))
+    expected = len(set(Contribution.objects.filter(partner__fund=demo, notice_date__range=q, equalisation=False)
+                       .values_list('partner_id', 'drawdown_no')))
+    assert services.notices_in_period(demo, *q) == expected > 0
+    assert services.notices_in_period(demo, date(2026, 9, 30), date(2026, 9, 30)) >= 3   # INV1 distribution
+    nxt = services.next_admin_invoice(demo, date(2026, 12, 3))
+    assert nxt['start'] == date(2027, 1, 1) and nxt['arrears_start'] == date(2026, 10, 1)
+
+
+def test_calendar_overrides_from_the_database(demo):
+    """Government decrees move days off / working days; the calendar picks them up."""
+    from funds.models import CalendarOverride
+    cal = services.business_calendar()
+    assert not cal.is_business_day(date(2026, 5, 27))     # Kurban Ait
+    assert not cal.is_business_day(date(2027, 1, 4))      # 2 Jan 2027 (Saturday) moved to Monday
+    CalendarOverride.objects.create(date=date(2027, 1, 9), kind='workday', name='Decree: working Saturday')
+    CalendarOverride.objects.create(date=date(2027, 1, 8), kind='holiday', name='Decree: day off')
+    cal = services.business_calendar()
+    assert cal.is_business_day(date(2027, 1, 9)) and not cal.is_business_day(date(2027, 1, 8))

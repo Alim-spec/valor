@@ -13,8 +13,9 @@ from django.utils import timezone
 
 from engine import ENGINE_VERSION
 from engine.admin_fees import FAA_SCHEDULE, days_overdue, late_interest, quarterly_invoice
+from engine.sla import BusinessCalendar, kz_calendar_holidays
 from engine.equalisation import Drawdown, equalise
-from engine.fees import apply_offset, quarter_fee, quarters_between
+from engine.fees import add_years, apply_offset, quarter_bounds, quarter_fee, quarters_between
 from engine.fx import AcquisitionCost, translate_investment, usd_acquisition_cost
 from engine.irr import preferred_return_outstanding, xirr
 from engine.money import ZERO, D, allocate, rnd
@@ -22,7 +23,10 @@ from engine.waterfall import (
     REALISED, RESOLVED, UNREALISED, WRITTEN_OFF, LPState, clawback_exposure, distribute, roc_hurdle,
 )
 
-from .models import Contribution, Distribution, Event, Fund, Investment, LedgerEntry, Partner
+from .models import (
+    AdminFeeIndexation, AdminInvoice, CalendarOverride, Commitment, Contribution, Distribution, Event, Fund,
+    Investment, LedgerEntry, Partner,
+)
 
 WATERFALL_KINDS = (Partner.LP, Partner.SPONSOR, Partner.FEEDER)
 ENGINE_STATUS = {
@@ -33,6 +37,10 @@ ENGINE_STATUS = {
 
 class SegregationOfDuties(PermissionError):
     pass
+
+
+class FeesSenior(PermissionError):
+    """FAA cl. 9.9: Valor's fees rank senior to any distribution and carried interest."""
 
 
 def log(actor, action, obj, *, fund=None, before=None, after=None, reason=''):
@@ -230,14 +238,22 @@ def propose_distribution(user, fund, investment, on, gross, status_after, cost_d
 
 
 @transaction.atomic
-def approve_distribution(user, dist: Distribution) -> Distribution:
+def approve_distribution(user, dist: Distribution, override_reason: str = '') -> Distribution:
     """Four-eyes (NFR-04): the approver cannot be the maker. Recomputes before posting so the
-    approved figures are exactly what the engine gives on approval-time data."""
+    approved figures are exactly what the engine gives on approval-time data.
+    FAA cl. 9.9: while a Valor invoice is past due, approval needs a written override reason."""
     dist = Distribution.objects.select_for_update().get(pk=dist.pk)
     if dist.state != Distribution.DRAFT:
         raise ValueError('Only a draft distribution can be approved')
     if dist.created_by_id == user.pk:
         raise SegregationOfDuties('The maker of a distribution cannot approve it')
+    overdue = overdue_admin_invoices(dist.fund, timezone.localdate())
+    if overdue and not override_reason.strip():
+        raise FeesSenior('Valor fees rank senior to distributions (FAA cl. 9.9): past-due invoice(s) '
+                         + ', '.join(i.number for i in overdue) + '. Record a reason to approve anyway.')
+    if overdue:
+        log(user, 'distribution.fees_senior_override', dist, fund=dist.fund,
+            after={'invoices': [i.number for i in overdue]}, reason=override_reason.strip())
     fresh = compute_distribution(dist.fund, dist.investment, dist.date, dist.gross_amount,
                                  dist.investment_status_after, exclude=dist)
     if fresh['totals'] != dist.result['totals']:
@@ -487,12 +503,89 @@ def equalisation_preview(fund: Fund, new_lp: str, new_commitment: Decimal, admis
 
 # ---------- FAA billing ----------
 
+def business_calendar() -> BusinessCalendar:
+    """Business Day = banks open in Astana (FAA cl. 1.1): RK holidays by rule + decree overrides."""
+    today_ = timezone.localdate()
+    holidays = set(kz_calendar_holidays(range(today_.year - 3, today_.year + 3)))
+    workdays = set()
+    for o in CalendarOverride.objects.all():
+        if o.kind == CalendarOverride.HOLIDAY:
+            holidays.add(o.date)
+        else:
+            workdays.add(o.date)
+            holidays.discard(o.date)
+    return BusinessCalendar(frozenset(holidays), frozenset(workdays))
+
+
+def faa_effective(fund: Fund) -> date:
+    return fund.faa_effective_date or fund.initial_closing
+
+
+def overdue_admin_invoices(fund: Fund, as_of: date) -> list:
+    return [i for i in fund.admin_invoices.filter(paid__isnull=True)
+            if days_overdue(FAA_SCHEDULE, i.issued, as_of) > 0]
+
+
+def notices_in_period(fund: Fund, start: date, end: date) -> int:
+    """Investors receiving a drawdown or distribution notice in [start, end] (Annex B 3.1-3.2):
+    USD 250 per investor per notice, billed in arrears."""
+    calls = set(Contribution.objects.filter(partner__fund=fund, notice_date__range=(start, end), equalisation=False)
+                .values_list('partner_id', 'drawdown_no'))
+    dists = sum(len(d.result['partners']) for d in
+                Distribution.objects.filter(fund=fund, state=Distribution.APPROVED, date__range=(start, end)))
+    return len(calls) + dists
+
+
+def onboardings_in_period(fund: Fund, start: date, end: date) -> int:
+    """New Limited Partners admitted in [start, end] (Annex B 4.1)."""
+    first = {}
+    for c in Commitment.objects.filter(partner__fund=fund, partner__kind=Partner.LP).order_by('date'):
+        first.setdefault(c.partner_id, c.date)
+    return sum(1 for d in first.values() if start <= d <= end)
+
+
+def cpi_changes_for(fund: Fund, on: date) -> list:
+    return [i.cpi_change for i in fund.fee_indexations.filter(anniversary__lte=on)]
+
+
+def next_cpi_anniversary(fund: Fund, as_of: date) -> dict:
+    eff = faa_effective(fund)
+    n = 1
+    while add_years(eff, n) <= as_of:
+        n += 1
+    ann = add_years(eff, n)
+    idx = fund.fee_indexations.filter(anniversary=ann).first()
+    return {'anniversary': ann, 'notice_by': ann - timedelta(days=30), 'indexation': idx}
+
+
+def next_admin_invoice(fund: Fund, as_of: date) -> dict:
+    """Draft of the next quarterly invoice: admin fee for the next period in advance on the last
+    approved NAV; activity lines for the period just ended, in arrears."""
+    eff = faa_effective(fund)
+    last = fund.admin_invoices.order_by('-period_end').first()
+    start = last.period_end + timedelta(days=1) if last else eff
+    end = quarter_bounds(start)[1]
+    arrears_end = start - timedelta(days=1)
+    arrears_start = max(quarter_bounds(arrears_end)[0], eff) if arrears_end >= eff else None
+    q = fund.quarters.filter(nav__isnull=False, gp_approved__isnull=False).first()
+    nav = q.nav if q else D(0)
+    notices = notices_in_period(fund, arrears_start, arrears_end) if arrears_start else 0
+    onboard = onboardings_in_period(fund, arrears_start, arrears_end) if arrears_start else 0
+    draft = quarterly_invoice(FAA_SCHEDULE, approved_nav=nav, notices=notices, onboardings=onboard,
+                              include_establishment=last is None, period_start=start, period_end=end,
+                              cpi_changes=cpi_changes_for(fund, start))
+    return {'draft': draft, 'start': start, 'end': end, 'arrears_start': arrears_start,
+            'arrears_end': arrears_end, 'nav': nav, 'nav_quarter': q}
+
+
 def invoice_view(inv, as_of: date) -> dict:
     overdue = days_overdue(FAA_SCHEDULE, inv.issued, inv.paid or as_of)
     return {'invoice': inv, 'overdue_days': overdue,
             'late_interest': late_interest(FAA_SCHEDULE, inv.total, overdue)}
 
 
-def draft_admin_invoice(fund, approved_nav, notices, onboardings=0, include_establishment=False):
+def draft_admin_invoice(fund, approved_nav, notices, onboardings=0, include_establishment=False,
+                        period_start=None, period_end=None):
     return quarterly_invoice(FAA_SCHEDULE, approved_nav=approved_nav, notices=notices, onboardings=onboardings,
-                             include_establishment=include_establishment)
+                             include_establishment=include_establishment, period_start=period_start,
+                             period_end=period_end, cpi_changes=cpi_changes_for(fund, period_start or date.max))

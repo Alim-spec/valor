@@ -39,6 +39,10 @@ class Fund(models.Model):
     target_size = models.DecimalField(**MONEY, null=True, blank=True)
     min_commitment = models.DecimalField(**MONEY, null=True, blank=True)
     units_outstanding = models.DecimalField(max_digits=20, decimal_places=6, default=Decimal('0'))
+    faa_effective_date = models.DateField(
+        null=True, blank=True,
+        help_text='Effective Date of the Fund Administration Agreement: start of Valor billing and of the '
+                  'CPI anniversaries (FAA Annex B 7). Empty = Initial Closing')
     organisational_expenses = models.DecimalField(
         **MONEY, default=Decimal('0'),
         help_text='Organisational Expenses borne by the Partnership, USD; the excess over the cap '
@@ -278,3 +282,33 @@ class AdminInvoice(models.Model):
 
     class Meta:
         ordering = ['-issued']
+
+
+class CalendarOverride(models.Model):
+    """Government decrees moving days off / working days (Business Day = banks open in Astana)."""
+    HOLIDAY, WORKDAY = 'holiday', 'workday'
+    KINDS = [(HOLIDAY, 'Day off'), (WORKDAY, 'Working day')]
+    date = models.DateField(unique=True)
+    kind = models.CharField(max_length=10, choices=KINDS)
+    name = models.CharField(max_length=200)
+    source = models.CharField(max_length=200, blank=True, help_text='Decree / announcement')
+
+    class Meta:
+        ordering = ['date']
+
+    def __str__(self):
+        return f'{self.date} {self.get_kind_display()} — {self.name}'
+
+
+class AdminFeeIndexation(models.Model):
+    """Annual CPI-U indexation of Valor's recurring fee (FAA Annex B 7): upward only, capped at 5%,
+    from each anniversary of the Effective Date, notified to the GP at least 30 days before."""
+    fund = models.ForeignKey(Fund, on_delete=models.PROTECT, related_name='fee_indexations')
+    anniversary = models.DateField()
+    cpi_change = models.DecimalField(max_digits=8, decimal_places=6, help_text='CPI-U change, e.g. 0.031 = 3,1%')
+    notified_on = models.DateField(null=True, blank=True)
+
+    class Meta:
+        unique_together = [('fund', 'anniversary')]
+        ordering = ['anniversary']
+

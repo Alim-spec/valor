@@ -5,13 +5,23 @@
 <p class="sub">ADM-01..03 · FAA Annex B · USD · senior to distributions and carry · GP jointly and severally liable · 15-day terms, 1,5% per month compounded</p>
 
 <div class="card scroll">
-  <h2>{% t "Next invoice (draft)" %} · {% t "Approved NAV" %} {{ nav|money:0 }} {% if last %}({{ last.quarter_end|date:"d.m.Y" }}){% endif %}</h2>
+  <h2>{% t "Next invoice (draft)" %} · {{ next.start|date:"d.m.Y" }} – {{ next.end|date:"d.m.Y" }} · {% t "Approved NAV" %} {{ nav|money:0 }} {% if last %}({{ last.quarter_end|date:"d.m.Y" }}){% endif %}</h2>
+  <p class="note">{% t "Administration fee in advance; notices and onboarding in arrears for" %} {% if next.arrears_start %}{{ next.arrears_start|date:"d.m.Y" }} – {{ next.arrears_end|date:"d.m.Y" }}{% else %}—{% endif %} · {% t "FAA Effective Date" %} {{ effective|date:"d.m.Y" }}</p>
   <table>
     <tr><th>Code</th><th>{% t "What" %}</th><th class="n">Qty</th><th class="n">Unit</th><th class="n">{% t "Total" %}</th></tr>
     {% for l in draft.lines %}<tr><td class="mono">{{ l.code }}</td><td>{{ l.description }}</td><td class="n">{{ l.quantity|money:0 }}</td><td class="n">{{ l.unit|money }}</td><td class="n">{{ l.amount|money }}</td></tr>{% endfor %}
     <tr class="total"><td></td><td>{% t "Total" %}</td><td></td><td></td><td class="n">{{ draft.total|money }}</td></tr>
   </table>
   <p class="note">AUM tier {{ draft.tier.label }} → {{ draft.tier.annual|money }} p.a.{% for n in draft.notes %} · <strong>{{ n }}</strong>{% endfor %}</p>
+</div>
+
+<div class="card">
+  <h2>{% t "CPI indexation" %}</h2>
+  <p class="note">FAA Annex B 7 · CPI-U, {% t "upward only, capped at 5% a year, from each anniversary of the Effective Date; GP notice at least 30 days before" %}</p>
+  <p>{% t "Next anniversary" %} <strong>{{ cpi.anniversary|date:"d.m.Y" }}</strong> · {% t "notify GP by" %} <strong>{{ cpi.notice_by|date:"d.m.Y" }}</strong>
+    {% if cpi.indexation and cpi.indexation.notified_on %}<span class="tag ok">{% t "notified" %} {{ cpi.indexation.notified_on|date:"d.m.Y" }}</span>{% else %}<span class="tag warn">{% t "not notified yet" %}</span>{% endif %}</p>
+  {% if indexations %}<table><tr><th>{% t "Anniversary" %}</th><th class="n">CPI-U</th><th>{% t "Notified" %}</th></tr>
+    {% for i in indexations %}<tr><td>{{ i.anniversary|date:"d.m.Y" }}</td><td class="n">{{ i.cpi_change|pct }}</td><td>{{ i.notified_on|date:"d.m.Y"|default:"—" }}</td></tr>{% endfor %}</table>{% endif %}
 </div>
 
 <div class="card scroll">

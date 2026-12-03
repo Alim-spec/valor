@@ -68,3 +68,14 @@ class AdminInvoiceAdmin(admin.ModelAdmin):
 admin.site.register(models.LedgerEntry, ReadOnly)
 admin.site.register(models.Event, ReadOnly)
 admin.site.register(models.FundTermsVersion, ReadOnly)
+
+
+@admin.register(models.CalendarOverride)
+class CalendarOverrideAdmin(admin.ModelAdmin):
+    list_display = ('date', 'kind', 'name', 'source')
+
+
+@admin.register(models.AdminFeeIndexation)
+class AdminFeeIndexationAdmin(admin.ModelAdmin):
+    list_display = ('fund', 'anniversary', 'cpi_change', 'notified_on')
+

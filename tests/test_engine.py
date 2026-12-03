@@ -160,3 +160,33 @@ def test_fee_quarter_containing_5th_anniversary_is_split_by_day():
     fee, basis = quarter_fee(T, date(2031, 4, 1), date(2031, 6, 30), date(2026, 2, 15),
                              D('10000000'), D('6000000'))
     assert fee == D('30000.00') and basis.kind == 'net_invested_cost'
+
+
+# ---------- FAA review 03.12.2026 ----------
+
+def test_kz_holidays_follow_labour_code_transfers():
+    from engine.sla import kz_holidays
+    h26, h27 = kz_holidays(2026), kz_holidays(2027)
+    assert {date(2026, 3, 9), date(2026, 3, 24), date(2026, 3, 25), date(2026, 5, 11), date(2026, 8, 31),
+            date(2026, 10, 26), date(2026, 5, 27)} <= h26
+    assert {date(2027, 1, 4), date(2027, 5, 3), date(2027, 5, 10), date(2027, 3, 24)} <= h27
+    # religious holidays are not moved: Kurban Ait 2027 falls on a Sunday
+    assert date(2027, 5, 17) not in h27
+
+
+def test_admin_fee_accrues_daily_for_a_short_first_period():
+    """Annex B 1.2: daily accrual; the first period from the Effective Date (24.08.2026) is a stub."""
+    from engine.admin_fees import FAA_SCHEDULE, quarterly_invoice
+    inv = quarterly_invoice(FAA_SCHEDULE, approved_nav=D('60000000'), period_start=date(2026, 8, 24),
+                            period_end=date(2026, 9, 30))
+    assert inv.lines[0].amount == D('15512.33')            # 149 000 x 38 / 365
+    full = quarterly_invoice(FAA_SCHEDULE, approved_nav=D('60000000'), period_start=date(2026, 10, 1),
+                             period_end=date(2026, 12, 31))
+    assert full.lines[0].amount == D('37250.00')
+
+
+def test_admin_fee_cpi_indexation_compounds_and_caps():
+    from engine.admin_fees import FAA_SCHEDULE, quarterly_invoice
+    inv = quarterly_invoice(FAA_SCHEDULE, approved_nav=D('60000000'), cpi_changes=[D('0.03'), D('0.07')])
+    assert inv.tier.annual == D('161143.50')               # 149 000 x 1,03 = 153 470; then x 1,05 (7% capped)
+    assert inv.lines[0].amount == D('40285.88')            # quarter in advance

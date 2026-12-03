@@ -24,7 +24,7 @@ from engine.money import ZERO, D, allocate, rnd
 
 from funds import services
 from funds.models import (
-    AdminInvoice, Commitment, Contribution, Event, Fund, FundTermsVersion, Investment, LedgerEntry, NavError,
+    AdminFeeIndexation, AdminInvoice, Commitment, Contribution, Event, Fund, FundTermsVersion, Investment, LedgerEntry, NavError,
     Partner, QuarterClose,
 )
 
@@ -256,7 +256,9 @@ class Command(BaseCommand):
                                 recomputed_nav_per_unit=(published * D('1.0005')).quantize(D('0.000001')),
                                 discovered=date(2026, 8, 20))
 
-        # --- Valor's own fees (FAA Annex B)
+        # --- Valor's own fees (FAA Annex B); first anniversary indexed by CPI-U 2,9%, GP notified
+        AdminFeeIndexation.objects.create(fund=fund, anniversary=date(2025, 11, 1), cpi_change=D('0.029'),
+                                          notified_on=date(2025, 9, 25))
         invoices = [
             ('VAL-2024-001', INITIAL_CLOSING, date(2024, 12, 31), INITIAL_CLOSING, '0', 0, 2, True,
              date(2024, 11, 12)),
@@ -268,7 +270,7 @@ class Command(BaseCommand):
         ]
         for number, ps, pe, issued, nav, notices, onboard, estab, paid in invoices:
             inv = services.draft_admin_invoice(fund, D(nav), notices, onboardings=onboard,
-                                               include_establishment=estab)
+                                               include_establishment=estab, period_start=ps, period_end=pe)
             lines = [line for line in inv.lines if D(nav) or line.code != 'ADMIN']
             total_amt = sum((line.amount for line in lines), ZERO)
             AdminInvoice.objects.create(
