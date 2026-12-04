@@ -97,6 +97,43 @@ class Partner(models.Model):
     is_defaulting = models.BooleanField(default=False)
     side_letter = models.CharField(max_length=300, blank=True)
 
+    # Identity (Subscription Agreement, Schedule 1)
+    SOVEREIGN, INSTITUTIONAL, CORPORATE, FUND_VEHICLE, INDIVIDUAL = (
+        'sovereign', 'institutional', 'corporate', 'fund', 'individual')
+    CATEGORIES = [(SOVEREIGN, 'State-owned / sovereign'), (INSTITUTIONAL, 'Regulated institution'),
+                  (CORPORATE, 'Company'), (FUND_VEHICLE, 'Investment vehicle'), (INDIVIDUAL, 'Individual')]
+    category = models.CharField(max_length=15, choices=CATEGORIES, default=CORPORATE)
+    legal_form = models.CharField(max_length=100, blank=True)
+    jurisdiction = models.CharField(max_length=100, blank=True, help_text='Jurisdiction of incorporation')
+    registration_no = models.CharField(max_length=60, blank=True)
+    registration_date = models.DateField(null=True, blank=True)
+    registered_address = models.CharField(max_length=300, blank=True)
+    # Regulatory status (Subscription Agreement cl. 12, 15; AIFC COB)
+    professional_client = models.CharField(max_length=100, blank=True,
+                                           help_text='AIFC Professional Client basis, e.g. "deemed (a) government"')
+    us_person = models.BooleanField(default=False)
+    erisa = models.BooleanField(default=False)
+    pep = models.BooleanField(default=False)
+    pep_note = models.CharField(max_length=300, blank=True, help_text='Carve-outs agreed in the subscription')
+    source_of_funds = models.CharField(max_length=300, blank=True)
+    BENEFICIAL, NOMINEE, UNKNOWN = 'beneficial', 'nominee', 'unknown'
+    OWNERSHIP = [(BENEFICIAL, 'Holds beneficially'), (NOMINEE, 'Nominee'), (UNKNOWN, 'Not stated')]
+    ownership = models.CharField(max_length=10, choices=OWNERSHIP, default=UNKNOWN)
+    sanctions_checked_on = models.DateField(null=True, blank=True)
+    SANCTIONS_CLEAR, SANCTIONS_HIT = 'clear', 'hit'
+    sanctions_result = models.CharField(max_length=10, choices=[(SANCTIONS_CLEAR, 'Clear'), (SANCTIONS_HIT, 'Hit')],
+                                        blank=True)
+    e_delivery_consent = models.BooleanField(default=True, help_text='Subscription Agreement cl. 10')
+    # Tax (CRS / FATCA, Subscription Agreement cl. 15.4)
+    crs_classification = models.CharField(max_length=100, blank=True)
+    giin = models.CharField(max_length=19, blank=True)
+    tax_residence = models.CharField(max_length=100, blank=True)
+    tin = models.CharField(max_length=60, blank=True, help_text='Entity TIN (not personal data)')
+    IRS_FORMS = [('W-8BEN-E', 'W-8BEN-E'), ('W-8EXP', 'W-8EXP'), ('W-8IMY', 'W-8IMY'), ('W-9', 'W-9')]
+    irs_form = models.CharField(max_length=10, choices=IRS_FORMS, blank=True)
+    irs_form_signed = models.DateField(null=True, blank=True)
+    crs_self_cert_signed = models.DateField(null=True, blank=True)
+
     class Meta:
         unique_together = [('fund', 'code')]
         ordering = ['code']
@@ -109,14 +146,37 @@ class Partner(models.Model):
         """REG-02 / AML-01: no capital activity before GP final onboarding approval."""
         return self.kyc_status == self.KYC_APPROVED
 
+    @property
+    def irs_form_expires(self):
+        """W-8 forms stay valid to the end of the third calendar year after signing."""
+        if self.irs_form_signed and self.irs_form.startswith('W-8'):
+            return self.irs_form_signed.replace(year=self.irs_form_signed.year + 3, month=12, day=31)
+        return None
+
 
 class Commitment(models.Model):
     INITIAL, SUBSEQUENT, FINAL = 'initial', 'subsequent', 'final'
     CLOSINGS = [(INITIAL, 'Initial'), (SUBSEQUENT, 'Subsequent'), (FINAL, 'Final')]
     partner = models.ForeignKey(Partner, on_delete=models.PROTECT, related_name='commitments')
     closing = models.CharField(max_length=10, choices=CLOSINGS, default=INITIAL)
-    date = models.DateField()
-    amount = models.DecimalField(**MONEY)
+    date = models.DateField(help_text='Admission date (Closing at which the application was accepted)')
+    amount = models.DecimalField(**MONEY, help_text='Commitment accepted by the GP')
+    amount_applied = models.DecimalField(**MONEY, null=True, blank=True,
+                                         help_text='Amount applied for, if the GP accepted less')
+    signed_on = models.DateField(null=True, blank=True, help_text='Subscription Agreement signed')
+    condition_precedent = models.TextField(blank=True,
+                                           help_text='Conditions before admission (e.g. state approvals)')
+    cp_satisfied_on = models.DateField(null=True, blank=True,
+                                       help_text='Investor confirmed in writing that the conditions are satisfied')
+    document = models.CharField(max_length=200, blank=True, help_text='Reference to the signed subscription')
+
+    def is_effective(self, as_of=None) -> bool:
+        """Counts for drawdowns, fees and shares only once admitted and any CP is satisfied."""
+        if as_of and self.date > as_of:
+            return False
+        if self.condition_precedent.strip():
+            return bool(self.cp_satisfied_on) and (as_of is None or self.cp_satisfied_on <= as_of)
+        return True
 
     class Meta:
         ordering = ['date', 'id']
@@ -311,4 +371,134 @@ class AdminFeeIndexation(models.Model):
     class Meta:
         unique_together = [('fund', 'anniversary')]
         ordering = ['anniversary']
+
+
+class BankAccount(models.Model):
+    """Investor bank account. Proceeds go only to the account the money came from, verified by
+    call-back (Subscription Agreement cl. 15.10)."""
+    partner = models.ForeignKey(Partner, on_delete=models.PROTECT, related_name='bank_accounts')
+    bank = models.CharField(max_length=200)
+    swift = models.CharField(max_length=11, blank=True)
+    account = models.CharField(max_length=60, help_text='IBAN / account number')
+    currency = models.CharField(max_length=3, default='USD')
+    correspondent = models.CharField(max_length=200, blank=True)
+    verified_on = models.DateField(null=True, blank=True, help_text='Call-back verification date')
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ['-active', 'bank']
+
+    @property
+    def masked(self):
+        return ('•••• ' + self.account[-4:]) if len(self.account) > 4 else self.account
+
+
+class PartnerContact(models.Model):
+    """Who receives which notices (Subscription Agreement contact sheet)."""
+    partner = models.ForeignKey(Partner, on_delete=models.CASCADE, related_name='contacts')
+    role = models.CharField(max_length=100, help_text='e.g. Investment officer, Finance, Legal, Consultant')
+    name = models.CharField(max_length=200)
+    email = models.EmailField()
+    drawdowns = models.BooleanField(default=False)
+    distributions = models.BooleanField(default=False)
+    reporting = models.BooleanField(default=False)
+    tax = models.BooleanField(default=False)
+    legal = models.BooleanField(default=False)
+    lpac = models.BooleanField(default=False)
+    callback_authorised = models.BooleanField(default=False, help_text='May confirm payment instructions')
+
+    class Meta:
+        ordering = ['partner', 'role']
+
+
+class KycDocument(models.Model):
+    """KYC / AML document file (Subscription Agreement Schedule 2). Certified copies, in English."""
+    CERT_INCORPORATION, REGISTERED_OFFICE, OWNERSHIP_EVIDENCE, DIRECTORS, SIGNATORIES, SIGNATORY_ID, \
+        OWN_ACCOUNT, BOARD_RESOLUTION, SOURCE_OF_FUNDS, UBO, CRS_FORM, IRS_FORM, CONSTITUTION, REGULATED_STATUS = (
+            'incorporation', 'registered_office', 'ownership', 'directors', 'signatories', 'signatory_id',
+            'own_account', 'board_resolution', 'source_of_funds', 'ubo', 'crs', 'irs', 'constitution', 'regulated')
+    TYPES = [
+        (CERT_INCORPORATION, 'Certificate of incorporation'),
+        (CONSTITUTION, 'Charter / constitutional documents'),
+        (REGISTERED_OFFICE, 'Registered office details'),
+        (OWNERSHIP_EVIDENCE, 'Evidence of state ownership / listing'),
+        (REGULATED_STATUS, 'Evidence of regulated status'),
+        (DIRECTORS, 'Register of directors'),
+        (SIGNATORIES, 'Authorised signatories with specimen signatures'),
+        (SIGNATORY_ID, 'ID and address proof of signatories'),
+        (OWN_ACCOUNT, 'Letter: investing for own account'),
+        (BOARD_RESOLUTION, 'Board resolution authorising the investment'),
+        (SOURCE_OF_FUNDS, 'Source of funds statement'),
+        (UBO, 'Ultimate beneficial owners / controllers'),
+        (CRS_FORM, 'CRS self-certification'),
+        (IRS_FORM, 'IRS form (W-8 / W-9)'),
+    ]
+    REQUIRED = {
+        'sovereign': [CERT_INCORPORATION, REGISTERED_OFFICE, OWNERSHIP_EVIDENCE, DIRECTORS, SIGNATORIES,
+                      SIGNATORY_ID, OWN_ACCOUNT, BOARD_RESOLUTION, SOURCE_OF_FUNDS, UBO, CRS_FORM, IRS_FORM],
+        'institutional': [CERT_INCORPORATION, REGULATED_STATUS, DIRECTORS, SIGNATORIES, SIGNATORY_ID,
+                          BOARD_RESOLUTION, CRS_FORM, IRS_FORM],
+        'corporate': [CERT_INCORPORATION, CONSTITUTION, REGISTERED_OFFICE, DIRECTORS, SIGNATORIES, SIGNATORY_ID,
+                      OWN_ACCOUNT, BOARD_RESOLUTION, SOURCE_OF_FUNDS, UBO, CRS_FORM, IRS_FORM],
+        'fund': [CERT_INCORPORATION, CONSTITUTION, REGULATED_STATUS, DIRECTORS, SIGNATORIES, SIGNATORY_ID,
+                 BOARD_RESOLUTION, SOURCE_OF_FUNDS, UBO, CRS_FORM, IRS_FORM],
+        'individual': [SIGNATORY_ID, SOURCE_OF_FUNDS, CRS_FORM, IRS_FORM],
+    }
+    partner = models.ForeignKey(Partner, on_delete=models.PROTECT, related_name='kyc_documents')
+    doc_type = models.CharField(max_length=20, choices=TYPES)
+    received_on = models.DateField()
+    certified = models.BooleanField(default=False)
+    translated = models.BooleanField(default=True, help_text='English version provided')
+    expires_on = models.DateField(null=True, blank=True)
+    reference = models.CharField(max_length=200, blank=True, help_text='Where the file is stored')
+
+    class Meta:
+        ordering = ['partner', 'doc_type']
+
+
+class SideLetter(models.Model):
+    partner = models.ForeignKey(Partner, on_delete=models.PROTECT, related_name='side_letters')
+    dated = models.DateField(null=True, blank=True)
+    received = models.BooleanField(default=False, help_text='Signed copy received by the administrator')
+    reference = models.CharField(max_length=200, blank=True)
+    terms = models.JSONField(default=list, blank=True,
+                             help_text='List of {"kind": fee|mfn|excuse|reporting|lpac|transfer|other, "text": ...}')
+    affects_calculations = models.BooleanField(default=False,
+                                               help_text='Fee discount, excuse right etc. — needs configuration')
+
+    class Meta:
+        ordering = ['partner', 'dated']
+
+
+class PersonalData(models.Model):
+    """Natural persons behind an investor (UBOs, directors, signatories). Kept apart from the rest
+    of the register and never written to logs or events (project rule). Pages show name and role
+    only; ID numbers are masked."""
+    UBO, DIRECTOR, SIGNATORY = 'ubo', 'director', 'signatory'
+    ROLES = [(UBO, 'Beneficial owner / controller'), (DIRECTOR, 'Director'), (SIGNATORY, 'Authorised signatory')]
+    partner = models.ForeignKey(Partner, on_delete=models.PROTECT, related_name='persons')
+    role = models.CharField(max_length=10, choices=ROLES)
+    full_name = models.CharField(max_length=200)
+    nationality = models.CharField(max_length=60, blank=True)
+    date_of_birth = models.DateField(null=True, blank=True)
+    id_document = models.CharField(max_length=60, blank=True, help_text='Passport / ID type')
+    id_number = models.CharField(max_length=60, blank=True)
+    id_expires = models.DateField(null=True, blank=True)
+    address = models.CharField(max_length=300, blank=True)
+    ownership_pct = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True)
+    pep = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ['partner', 'role', 'full_name']
+        verbose_name_plural = 'personal data'
+
+    def __repr__(self):                       # never leak PII into tracebacks / logs
+        return f'<PersonalData {self.pk} {self.role}>'
+
+    def __str__(self):
+        return f'{self.get_role_display()} #{self.pk}'
+
+    @property
+    def id_masked(self):
+        return ('•••' + self.id_number[-3:]) if self.id_number else ''
 

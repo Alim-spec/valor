@@ -86,6 +86,23 @@ def register(request):
     return render(request, 'funds/register.html', {'partners': partners, 'accounts': accounts})
 
 
+def partner(request, pk):
+    fund = fund_or_404()
+    p = get_object_or_404(Partner, pk=pk, fund=fund)
+    as_of = today()
+    account = next((a for a in services.capital_accounts(fund, as_of) if a.partner.pk == p.pk), None)
+    checklist = services.kyc_checklist(p)
+    return render(request, 'funds/partner.html', {
+        'p': p, 'a': account, 'as_of': as_of,
+        'commitments': p.commitments.all(), 'banks': p.bank_accounts.all(), 'contacts': p.contacts.all(),
+        'checklist': checklist, 'kyc_done': sum(1 for c in checklist if c['doc']),
+        'side_letters': p.side_letters.all(), 'persons': p.persons.all(),
+        'holds': services.payment_holds(p) if p.kind in services.WATERFALL_KINDS else [],
+        'tax_warnings': services.tax_warnings(p, as_of) if p.kind in services.WATERFALL_KINDS else [],
+        'can_edit': in_group(request.user, ADMINISTRATOR),
+    })
+
+
 def capital_accounts(request):
     fund = fund_or_404()
     as_of = today()

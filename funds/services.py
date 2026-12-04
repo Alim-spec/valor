@@ -65,7 +65,7 @@ def commitments(fund, as_of: date | None = None) -> dict:
     out = defaultdict(lambda: ZERO)
     for p in fund.partners.prefetch_related('commitments'):
         for c in p.commitments.all():
-            if as_of is None or c.date <= as_of:
+            if c.is_effective(as_of):          # admitted, and any condition precedent satisfied
                 out[p.pk] += c.amount
     return dict(out)
 
@@ -127,6 +127,53 @@ def lp_state(partner: Partner, *, exclude: Distribution | None = None) -> LPStat
             cir_total=st.cir_total + D(r['to_cir']),
         )
     return st
+
+
+def admission_date(partner: Partner) -> date | None:
+    """Date the partner's first commitment became effective (admission, or CP satisfied if later)."""
+    dates = []
+    for c in partner.commitments.all():
+        if not c.is_effective():
+            continue
+        dates.append(max(c.date, c.cp_satisfied_on) if c.condition_precedent.strip() else c.date)
+    return min(dates) if dates else None
+
+
+# ---------- Investor card: payment controls ----------
+
+def payment_holds(partner: Partner) -> list[str]:
+    """Reasons an LP's distribution must be held, not paid (Subscription Agreement cl. 7, 15.9-15.14):
+    KYC not approved by the GP, sanctions hit, no call-back verified bank account."""
+    reasons = []
+    if partner.kyc_status != Partner.KYC_APPROVED:
+        reasons.append('KYC not approved by the GP')
+    if partner.sanctions_result == Partner.SANCTIONS_HIT:
+        reasons.append('Sanctions screening hit')
+    if not partner.bank_accounts.filter(active=True, verified_on__isnull=False).exists():
+        reasons.append('No verified bank account')
+    return reasons
+
+
+def tax_warnings(partner: Partner, on: date) -> list[str]:
+    """Missing or expired tax forms expose the LP to withholding allocated to it (cl. 15.4)."""
+    out = []
+    if not partner.crs_self_cert_signed:
+        out.append('CRS self-certification missing')
+    if not partner.irs_form:
+        out.append('IRS form (W-8/W-9) missing')
+    elif partner.irs_form_expires and partner.irs_form_expires < on:
+        out.append(f'{partner.irs_form} expired {partner.irs_form_expires:%d.%m.%Y}')
+    if 'Financial Institution' in partner.crs_classification and not partner.giin:
+        out.append('GIIN missing for a Financial Institution')
+    return out
+
+
+def kyc_checklist(partner: Partner) -> list[dict]:
+    from .models import KycDocument
+    have = {d.doc_type: d for d in partner.kyc_documents.all()}
+    labels = dict(KycDocument.TYPES)
+    return [{'type': t, 'label': labels[t], 'doc': have.get(t)}
+            for t in KycDocument.REQUIRED.get(partner.category, [])]
 
 
 def lp_distributions_paid(partner: Partner, before: date | None = None, *, pref_tiers: bool = False):
@@ -204,6 +251,7 @@ def compute_distribution(fund: Fund, investment: Investment, on: date, gross: De
                        'lp': str(t.to_lp), 'cir': str(t.to_cir)} for t in r.tiers],
             'to_lp': str(r.to_lp), 'to_cir': str(r.to_cir), 'to_gp': str(r.to_gp),
             'to_vehicle': str(r.to_vehicle), 'clawback_exposure': str(exposure),
+            'holds': payment_holds(p), 'tax_warnings': tax_warnings(p, on),
         }
         totals['lp'] += r.to_lp
         totals['cir'] += r.to_cir
@@ -258,6 +306,7 @@ def approve_distribution(user, dist: Distribution, override_reason: str = '') ->
                                  dist.investment_status_after, exclude=dist)
     if fresh['totals'] != dist.result['totals']:
         raise ValueError('Inputs changed since the proposal; reject and propose again')
+    dist.result = fresh             # same figures; payment holds as at approval
     dist.state = Distribution.APPROVED
     dist.approved_by = user
     dist.approved_at = timezone.now()
@@ -274,9 +323,12 @@ def approve_distribution(user, dist: Distribution, override_reason: str = '') ->
                                debit=dist.gross_amount, memo=f'Proceeds {inv.code}', actor=user)
     for pk, row in dist.result['partners'].items():
         partner = Partner.objects.get(pk=pk)
+        held = row.get('holds')
         LedgerEntry.objects.create(fund=fund, partner=partner, journal=journal, date=dist.date,
-                                   account='Distributions payable — LP', credit=D(row['to_lp']),
-                                   memo=f'{inv.code} tiers 1-4 LP share', actor=user)
+                                   account='Distributions held — LP' if held else 'Distributions payable — LP',
+                                   credit=D(row['to_lp']),
+                                   memo=f'{inv.code} tiers 1-4 LP share' + (f'; held: {"; ".join(held)}' if held else ''),
+                                   actor=user)
     totals = dist.result['totals']
     if D(totals.get('gp', '0')):
         LedgerEntry.objects.create(fund=fund, journal=journal, date=dist.date, account='Carried interest payable — GP',
@@ -435,7 +487,7 @@ def fee_schedule(fund: Fund, upto: date, fee_income: dict | None = None) -> list
             c = comm.get(p.pk, ZERO)
             if not c:
                 continue
-            admitted = p.commitments.order_by('date').first().date
+            admitted = admission_date(p)
             net_cost = _net_invested_cost(p, q_start - timedelta(days=1))
             # Fee before an Additional LP's admission is collected as fee equalisation (EQL-02);
             # from admission it pays the regular instalments.
@@ -538,10 +590,8 @@ def notices_in_period(fund: Fund, start: date, end: date) -> int:
 
 def onboardings_in_period(fund: Fund, start: date, end: date) -> int:
     """New Limited Partners admitted in [start, end] (Annex B 4.1)."""
-    first = {}
-    for c in Commitment.objects.filter(partner__fund=fund, partner__kind=Partner.LP).order_by('date'):
-        first.setdefault(c.partner_id, c.date)
-    return sum(1 for d in first.values() if start <= d <= end)
+    first = {p.pk: admission_date(p) for p in fund.partners.filter(kind=Partner.LP)}
+    return sum(1 for d in first.values() if d and start <= d <= end)
 
 
 def cpi_changes_for(fund: Fund, on: date) -> list:

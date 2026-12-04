@@ -1,0 +1,109 @@
+{% extends "funds/base.html" %}{% load valor %}
+{% block title %}{{ p.code }} · {% t "Register" %}{% endblock %}
+{% block content %}
+<p><a href="{% url 'register' %}">← {% t "Register" %}</a></p>
+<h1>{{ p.code }} · {{ p.name }}</h1>
+<p class="sub">{{ p.get_kind_display }} · {{ p.get_category_display }}{% if p.jurisdiction %} · {{ p.jurisdiction }}{% endif %} · REG-01, AML-01..03 · {% t "Subscription Agreement, Schedules 1-2" %}
+{% if can_edit %} · <a href="{% url 'admin:funds_partner_change' p.pk %}">{% t "Edit in the administration panel" %}</a>{% endif %}</p>
+
+{% if holds or tax_warnings %}
+<div class="card">
+  {% for h in holds %}<p class="msgs"><span class="error">{% t "Distributions held" %}: {% t h %}</span></p>{% endfor %}
+  {% for w in tax_warnings %}<p class="msgs"><span class="warning">{% t "Withholding risk (cl. 15.4)" %}: {% t w %}</span></p>{% endfor %}
+</div>
+{% endif %}
+
+<div class="kpis">
+  <div class="kpi"><div class="l">{% t "Commitment" %}</div><div class="v">{% if a %}{{ a.commitment|money:0 }}{% else %}—{% endif %}</div></div>
+  <div class="kpi"><div class="l">{% t "Paid-in" %}</div><div class="v">{% if a %}{{ a.paid_in|money:0 }}{% else %}—{% endif %}</div></div>
+  <div class="kpi"><div class="l">{% t "Unfunded" %}</div><div class="v">{% if a %}{{ a.unfunded|money:0 }}{% else %}—{% endif %}</div></div>
+  <div class="kpi"><div class="l">KYC</div><div class="v">{{ kyc_done }} / {{ checklist|length }}</div><div class="s">{{ p.get_kyc_status_display }}</div></div>
+</div>
+
+<div class="grid2">
+<div class="card">
+  <h2>{% t "Identity" %}</h2>
+  <table>
+    <tr><td>{% t "Legal form" %}</td><td>{{ p.legal_form|default:"—" }}</td></tr>
+    <tr><td>{% t "Jurisdiction" %}</td><td>{{ p.jurisdiction|default:"—" }}</td></tr>
+    <tr><td>{% t "Registration" %}</td><td>{{ p.registration_no|default:"—" }}{% if p.registration_date %} · {{ p.registration_date|date:"d.m.Y" }}{% endif %}</td></tr>
+    <tr><td>{% t "Registered address" %}</td><td>{{ p.registered_address|default:"—" }}</td></tr>
+    <tr><td>{% t "Professional Client" %}</td><td>{{ p.professional_client|default:"—" }}</td></tr>
+    <tr><td>{% t "Source of funds" %}</td><td>{{ p.source_of_funds|default:"—" }}</td></tr>
+    <tr><td>{% t "Ownership of units" %}</td><td>{{ p.get_ownership_display }}</td></tr>
+    <tr><td>US person / ERISA</td><td>{{ p.us_person|yesno:"yes,no" }} / {{ p.erisa|yesno:"yes,no" }}</td></tr>
+    <tr><td>PEP</td><td>{{ p.pep|yesno:"yes,no" }}{% if p.pep_note %}<div class="note">{{ p.pep_note }}</div>{% endif %}</td></tr>
+    <tr><td>{% t "Sanctions screening" %}</td><td>{% if p.sanctions_checked_on %}{{ p.sanctions_checked_on|date:"d.m.Y" }} · <span class="tag {% if p.sanctions_result == 'hit' %}bad{% else %}ok{% endif %}">{{ p.get_sanctions_result_display }}</span>{% else %}<span class="tag warn">{% t "not screened" %}</span>{% endif %}</td></tr>
+    <tr><td>{% t "Electronic delivery" %}</td><td>{{ p.e_delivery_consent|yesno:"yes,no" }}</td></tr>
+  </table>
+</div>
+<div class="card">
+  <h2>{% t "Tax (CRS / FATCA)" %}</h2>
+  <table>
+    <tr><td>CRS</td><td>{{ p.crs_classification|default:"—" }}{% if p.crs_self_cert_signed %} · {{ p.crs_self_cert_signed|date:"d.m.Y" }}{% endif %}</td></tr>
+    <tr><td>GIIN</td><td>{{ p.giin|default:"—" }}</td></tr>
+    <tr><td>{% t "Tax residence" %} / TIN</td><td>{{ p.tax_residence|default:"—" }}{% if p.tin %} · {{ p.tin }}{% endif %}</td></tr>
+    <tr><td>{% t "IRS form" %}</td><td>{{ p.irs_form|default:"—" }}{% if p.irs_form_signed %} · {{ p.irs_form_signed|date:"d.m.Y" }} → {{ p.irs_form_expires|date:"d.m.Y" }}{% endif %}</td></tr>
+  </table>
+  <p class="note">{% t "Classification only, not tax advice" %}</p>
+</div>
+</div>
+
+<div class="card scroll">
+  <h2>{% t "Commitments" %}</h2>
+  <table>
+    <tr><th>{% t "Closing" %}</th><th>{% t "Signed" %}</th><th>{% t "Admitted" %}</th><th class="n">{% t "Applied" %}</th><th class="n">{% t "Accepted" %}</th><th>{% t "Condition precedent" %}</th><th>{% t "Document" %}</th></tr>
+    {% for c in commitments %}<tr>
+      <td>{{ c.get_closing_display }}</td><td>{{ c.signed_on|date:"d.m.Y"|default:"—" }}</td><td>{{ c.date|date:"d.m.Y" }}</td>
+      <td class="n">{{ c.amount_applied|money:0|default:"—" }}</td><td class="n">{{ c.amount|money:0 }}</td>
+      <td>{% if c.condition_precedent %}<div class="note">{{ c.condition_precedent }}</div>{% if c.cp_satisfied_on %}<span class="tag ok">{% t "satisfied" %} {{ c.cp_satisfied_on|date:"d.m.Y" }}</span>{% else %}<span class="tag warn">{% t "awaiting condition — not counted in drawdowns and fees" %}</span>{% endif %}{% else %}—{% endif %}</td>
+      <td class="note">{{ c.document }}</td></tr>{% endfor %}
+  </table>
+</div>
+
+<div class="grid2">
+<div class="card scroll">
+  <h2>{% t "Bank accounts" %}</h2>
+  <p class="note">{% t "Proceeds are paid only to the verified account the money came from (cl. 15.10)" %}</p>
+  <table>
+    <tr><th>{% t "Bank" %}</th><th>{% t "Account" %}</th><th>{% t "Currency" %}</th><th>{% t "Call-back verified" %}</th></tr>
+    {% for b in banks %}<tr><td>{{ b.bank }}{% if b.swift %} · {{ b.swift }}{% endif %}{% if b.correspondent %}<div class="note">{% t "via" %} {{ b.correspondent }}</div>{% endif %}</td><td class="mono">{{ b.masked }}</td><td>{{ b.currency }}</td>
+      <td>{% if b.verified_on %}<span class="tag ok">{{ b.verified_on|date:"d.m.Y" }}</span>{% else %}<span class="tag warn">{% t "not verified" %}</span>{% endif %}{% if not b.active %} <span class="tag">{% t "inactive" %}</span>{% endif %}</td></tr>
+    {% empty %}<tr><td colspan="4" class="note">—</td></tr>{% endfor %}
+  </table>
+</div>
+<div class="card scroll">
+  <h2>{% t "Contacts and notices" %}</h2>
+  <table>
+    <tr><th>{% t "Role" %}</th><th>{% t "Receives" %}</th></tr>
+    {% for c in contacts %}<tr><td>{{ c.role }}<div class="note">{{ c.name }} · {{ c.email }}</div></td>
+      <td>{% if c.drawdowns %}<span class="tag">{% t "drawdowns" %}</span> {% endif %}{% if c.distributions %}<span class="tag">{% t "distributions" %}</span> {% endif %}{% if c.reporting %}<span class="tag">{% t "reporting" %}</span> {% endif %}{% if c.tax %}<span class="tag">{% t "tax" %}</span> {% endif %}{% if c.legal %}<span class="tag">{% t "legal" %}</span> {% endif %}{% if c.lpac %}<span class="tag">LPAC</span> {% endif %}{% if c.callback_authorised %}<span class="tag ok">{% t "call-back" %}</span>{% endif %}</td></tr>
+    {% empty %}<tr><td colspan="2" class="note">—</td></tr>{% endfor %}
+  </table>
+</div>
+</div>
+
+<div class="grid2">
+<div class="card scroll">
+  <h2>{% t "KYC documents" %} · {{ kyc_done }} / {{ checklist|length }}</h2>
+  <p class="note">{% t "Required for this investor category (Schedule 2): certified copies in English" %}</p>
+  <table>
+    {% for c in checklist %}<tr><td>{% t c.label %}</td>
+      <td>{% if c.doc %}<span class="tag ok">{{ c.doc.received_on|date:"d.m.Y" }}</span>{% if not c.doc.certified %} <span class="tag warn">{% t "not certified" %}</span>{% endif %}{% if c.doc.expires_on and c.doc.expires_on < as_of %} <span class="tag bad">{% t "expired" %}</span>{% endif %}{% else %}<span class="tag bad">{% t "missing" %}</span>{% endif %}</td></tr>{% endfor %}
+  </table>
+</div>
+<div class="card scroll">
+  <h2>{% t "Side letters" %}</h2>
+  {% for sl in side_letters %}
+    <p>{% if sl.dated %}{{ sl.dated|date:"d.m.Y" }}{% endif %} {% if sl.received %}<span class="tag ok">{% t "received" %}</span>{% else %}<span class="tag bad">{% t "not received by the administrator" %}</span>{% endif %}{% if sl.affects_calculations %} <span class="tag warn">{% t "changes calculations" %}</span>{% endif %}</p>
+    {% if sl.terms %}<ul>{% for term in sl.terms %}<li><span class="tag">{{ term.kind }}</span> {{ term.text }}</li>{% endfor %}</ul>{% endif %}
+  {% empty %}<p class="note">{% t "None" %}</p>{% endfor %}
+  <h2>{% t "Persons (UBO, directors, signatories)" %}</h2>
+  <p class="note">{% t "Personal data is kept in a separate table and never written to logs" %}</p>
+  <table>
+    {% for x in persons %}<tr><td>{{ x.get_role_display }}</td><td>{{ x.full_name }}</td><td class="mono">{{ x.id_masked }}</td><td class="n">{% if x.ownership_pct %}{{ x.ownership_pct }}%{% endif %}</td></tr>
+    {% empty %}<tr><td class="note">—</td></tr>{% endfor %}
+  </table>
+</div>
+</div>
+{% endblock %}

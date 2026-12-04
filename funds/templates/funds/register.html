@@ -9,7 +9,7 @@
       <th class="n">{% t "Commitment" %}</th><th class="n">{% t "Share" %}</th><th class="n">{% t "Paid-in" %}</th><th class="n">{% t "Unfunded" %}</th><th>{% t "Side letter" %}</th></tr>
   {% for p in partners %}{% with a=accounts|get:p.pk %}
   <tr>
-    <td><strong>{{ p.code }}</strong> {{ p.name }}{% if p.is_defaulting %} <span class="tag bad">defaulting</span>{% endif %}</td>
+    <td><a href="{% url 'partner' p.pk %}"><strong>{{ p.code }}</strong> {{ p.name }}</a>{% for c in p.commitments.all %}{% if c.condition_precedent and not c.cp_satisfied_on %} <span class="tag warn">{% t "awaiting condition" %}</span>{% endif %}{% endfor %}{% if p.is_defaulting %} <span class="tag bad">defaulting</span>{% endif %}</td>
     <td>{{ p.get_kind_display }}</td>
     <td>{{ p.country }}</td>
     <td><span class="tag {% if p.kyc_status == 'approved' %}ok{% elif p.kyc_status == 'rejected' %}bad{% else %}warn{% endif %}">{{ p.get_kyc_status_display }}</span>

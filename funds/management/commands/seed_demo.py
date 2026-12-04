@@ -69,6 +69,7 @@ class Command(BaseCommand):
         users = {}
         for g in GROUPS:
             Group.objects.get_or_create(name=g)
+        grant_register_permissions()
         for username, group in USERS:
             u, _ = User.objects.get_or_create(username=username, defaults={'email': f'{username}@centrum.kz'})
             u.set_password(password)
@@ -98,6 +99,7 @@ class Command(BaseCommand):
                                       closing=Commitment.INITIAL if admitted == INITIAL_CLOSING
                                       else Commitment.SUBSEQUENT)
             lps[code] = (p, admitted)
+        investor_cards({code: p for code, (p, _) in lps.items()})
 
         dd_no = [0]
 
@@ -279,7 +281,99 @@ class Command(BaseCommand):
                        for line in lines],
                 total=total_amt, paid=paid,
             )
+        pending_investor(fund)
         self.stdout.write(self.style.SUCCESS(
             f'Demo fund {fund.code}: 3 LPs, contributed {total:,.2f} USD (investments {invested:,.2f}, '
             f'fees {fee_total + fee_eq:,.2f}, expenses {expenses:,.2f}); equalisation LP03 catch-up '
             f'{statement.catch_up:,.2f}; users {", ".join(u for u, _ in USERS)}'))
+
+
+REGISTER_MODELS = ['partner', 'commitment', 'bankaccount', 'partnercontact', 'kycdocument', 'sideletter',
+                   'personaldata', 'calendaroverride', 'adminfeeindexation']
+
+
+def grant_register_permissions():
+    """Administrator maintains the register in the admin panel; Approver can look."""
+    from django.contrib.auth.models import Permission
+    admin_g, approver_g = Group.objects.get(name='Administrator'), Group.objects.get(name='Approver')
+    for model in REGISTER_MODELS:
+        for action in ('add', 'change', 'view'):
+            admin_g.permissions.add(Permission.objects.get(codename=f'{action}_{model}', content_type__app_label='funds'))
+        if model != 'personaldata':
+            approver_g.permissions.add(Permission.objects.get(codename=f'view_{model}', content_type__app_label='funds'))
+
+
+def investor_cards(lp):
+    """Fictitious investor cards with typical gaps, so the checks have something to show."""
+    from funds.models import BankAccount, KycDocument, PartnerContact, PersonalData, SideLetter
+    cards = {
+        'LP01': dict(category=Partner.INSTITUTIONAL, legal_form='Joint-stock company', jurisdiction='Kazakhstan',
+                     registration_no='DEMO-010101', registration_date=date(2009, 3, 2),
+                     registered_address='Astana, demo street 1', professional_client='Deemed: regulated institution',
+                     source_of_funds='Pension assets', ownership=Partner.BENEFICIAL,
+                     sanctions_checked_on=date(2026, 10, 1), sanctions_result=Partner.SANCTIONS_CLEAR,
+                     crs_classification='Financial Institution — Investment Entity', giin='DEMO01.99999.SL.398',
+                     tax_residence='Kazakhstan', tin='DEMO-TIN-01', irs_form='W-8BEN-E',
+                     irs_form_signed=date(2024, 10, 10), crs_self_cert_signed=date(2024, 10, 10)),
+        'LP02': dict(category=Partner.CORPORATE, legal_form='LLP', jurisdiction='Kazakhstan',
+                     registration_no='DEMO-020202', registered_address='Almaty, demo avenue 2',
+                     professional_client='Assessed: large undertaking', source_of_funds='Family business proceeds',
+                     ownership=Partner.BENEFICIAL, sanctions_checked_on=date(2026, 10, 1),
+                     sanctions_result=Partner.SANCTIONS_CLEAR, crs_classification='Passive NFE',
+                     tax_residence='Kazakhstan', tin='DEMO-TIN-02', irs_form='W-8BEN-E',
+                     irs_form_signed=date(2022, 6, 1), crs_self_cert_signed=date(2024, 10, 12)),
+        'LP03': dict(category=Partner.SOVEREIGN, legal_form='Company limited by shares', jurisdiction='United Arab Emirates',
+                     registration_no='DEMO-030303', registered_address='Abu Dhabi, demo tower 3',
+                     professional_client='Deemed: (a) national government', pep=False,
+                     pep_note='Government officials acting in official capacity excluded from the PEP limb',
+                     source_of_funds='State-owned investment fund', ownership=Partner.BENEFICIAL,
+                     sanctions_checked_on=date(2026, 10, 1), sanctions_result=Partner.SANCTIONS_CLEAR,
+                     crs_classification='Active NFE — Government Entity', tax_residence='UAE', tin='DEMO-TIN-03',
+                     irs_form='W-8EXP', irs_form_signed=date(2025, 10, 20), crs_self_cert_signed=date(2025, 10, 20)),
+    }
+    for code, fields in cards.items():
+        Partner.objects.filter(pk=lp[code].pk).update(**fields)
+        p = Partner.objects.get(pk=lp[code].pk)
+        lp[code] = p
+        BankAccount.objects.create(partner=p, bank=f'Demo Bank {code}', swift='DEMOKZKA', account=f'KZ00DEMO000000{code}',
+                                   verified_on=date(2024, 10, 25))
+        PartnerContact.objects.create(partner=p, role='Investment officer', name=f'{code} investment team',
+                                      email=f'{code.lower()}-invest@example.com', drawdowns=True, distributions=True,
+                                      reporting=True, lpac=True, callback_authorised=True)
+        PartnerContact.objects.create(partner=p, role='Finance / tax', name=f'{code} finance',
+                                      email=f'{code.lower()}-finance@example.com', drawdowns=True, tax=True)
+        required = KycDocument.REQUIRED[p.category]
+        for t in required:
+            if code == 'LP02' and t == KycDocument.UBO:
+                continue                                   # gap: UBO information not yet provided
+            KycDocument.objects.create(partner=p, doc_type=t, received_on=date(2024, 10, 15),
+                                       certified=not (code == 'LP03' and t == KycDocument.DIRECTORS),
+                                       reference='Document repository (demo)')
+        PersonalData.objects.create(partner=p, role=PersonalData.DIRECTOR, full_name=f'Director of {code} (fictitious)',
+                                    nationality='—', id_document='Passport', id_number='DEMO0000123')
+    SideLetter.objects.create(partner=lp['LP02'], dated=date(2024, 10, 30), received=True, reference='SL-LP02',
+                              terms=[{'kind': 'mfn', 'text': 'Most-favoured-nation election'}])
+    SideLetter.objects.create(partner=lp['LP03'], dated=date(2025, 10, 28), received=True, reference='SL-LP03',
+                              terms=[{'kind': 'excuse', 'text': 'Excused from tobacco investments'},
+                                     {'kind': 'reporting', 'text': 'Quarterly ESG summary'}],
+                              affects_calculations=True)
+
+
+def pending_investor(fund):
+    """Like a real subscription signed subject to state approvals: on the register, not yet admitted."""
+    from funds.models import BankAccount, SideLetter
+    p = Partner.objects.create(
+        fund=fund, code='LP04', name='Silk Road Development Fund (demo)', country='UZ',
+        category=Partner.SOVEREIGN, legal_form='LLC', jurisdiction='Uzbekistan', kyc_status=Partner.KYC_SCREENED,
+        professional_client='Deemed: (m) other institutional investor', source_of_funds='Capital from sole member',
+        crs_classification='Financial Institution — Investment Entity', tax_residence='Uzbekistan')
+    Commitment.objects.create(
+        partner=p, date=date(2026, 11, 20), signed_on=date(2026, 11, 20), amount=COMMITMENT,
+        amount_applied=COMMITMENT, closing=Commitment.SUBSEQUENT,
+        condition_precedent='Decree authorising the commitment; approval of the board and the sole member for '
+                            'admission and each drawdown; no unacceptable LPA amendments',
+        document='Subscription Agreement (demo), clause 27')
+    BankAccount.objects.create(partner=p, bank='Demo Bank Tashkent', correspondent='Demo correspondent bank',
+                               account='UZ00DEMO0000000LP04')
+    SideLetter.objects.create(partner=p, received=False, reference='Referenced in clause 27; copy not received')
+

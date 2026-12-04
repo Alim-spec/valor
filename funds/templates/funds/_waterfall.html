@@ -7,7 +7,7 @@
       <th class="n">{% t "To LP" %}</th><th class="n">{% t "To CIR" %}</th><th class="n">{% t "Clawback exposure" %}</th></tr>
   {% for pk, p in r.partners.items %}
   <tr>
-    <td style="min-width:210px"><strong>{{ p.code }}</strong> {{ p.name }}<div class="note">{% t "Preferred return accrued" %} {{ p.pref_accrued|money }}</div></td>
+    <td style="min-width:210px"><strong>{{ p.code }}</strong> {{ p.name }}<div class="note">{% t "Preferred return accrued" %} {{ p.pref_accrued|money }}</div>{% for h in p.holds %}<div><span class="tag bad">{% t "held" %}: {% t h %}</span></div>{% endfor %}{% for w in p.tax_warnings %}<div><span class="tag warn">{% t w %}</span></div>{% endfor %}</td>
     <td class="n">{{ p.slice|money }}</td>
     <td class="n">{{ p.hurdle|money }}<div class="note">{{ p.hurdle_parts.A|money }} + {{ p.hurdle_parts.B|money }} + {{ p.hurdle_parts.C|money }}</div>
       <div class="note">{% t "Returned before" %} {{ p.roc_paid_before|money }}</div></td>

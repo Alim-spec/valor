@@ -148,8 +148,8 @@ def test_vcpef_demo_shape(demo):
     by the second anniversary, USD only."""
     from funds.models import Contribution, Partner
     assert demo.code == 'VCPEF'
-    lps = list(demo.partners.filter(kind=Partner.LP).order_by('code'))
-    assert [p.code for p in lps] == ['LP01', 'LP02', 'LP03']
+    lps = [p for p in demo.partners.filter(kind=Partner.LP).order_by('code') if p.code != 'LP04']
+    assert [p.code for p in lps] == ['LP01', 'LP02', 'LP03']     # LP04 signed, awaiting its condition
     admitted = [p.commitments.get().date for p in lps]
     assert admitted == [date(2024, 11, 1), date(2024, 11, 1), date(2025, 11, 1)]
     assert all(p.commitments.get().amount == D('50000000') for p in lps)
@@ -252,3 +252,67 @@ def test_calendar_overrides_from_the_database(demo):
     CalendarOverride.objects.create(date=date(2027, 1, 8), kind='holiday', name='Decree: day off')
     cal = services.business_calendar()
     assert cal.is_business_day(date(2027, 1, 9)) and not cal.is_business_day(date(2027, 1, 8))
+
+
+# ---------- Investor card 04.12.2026 ----------
+
+def test_commitment_with_pending_condition_is_not_counted(demo):
+    """A subscription signed subject to a condition precedent stays out of commitments, shares and fees."""
+    lp04 = demo.partners.get(code='LP04')
+    assert lp04.pk not in services.commitments(demo, date(2026, 12, 4))
+    assert sum(services.commitments(demo, date(2026, 12, 4)).values()) == D('150000000')
+    assert all(r['partner'].code != 'LP04' for r in services.fee_schedule(demo, date(2027, 3, 31)))
+    c = lp04.commitments.get()
+    c.cp_satisfied_on = date(2026, 12, 15)
+    c.save()
+    assert services.commitments(demo, date(2026, 12, 20))[lp04.pk] == D('50000000')
+    assert lp04.pk not in services.commitments(demo, date(2026, 12, 10))
+    assert services.admission_date(lp04) == date(2026, 12, 15)
+
+
+def test_payment_holds_and_tax_warnings(demo):
+    lp01, lp02, lp04 = (demo.partners.get(code=c) for c in ('LP01', 'LP02', 'LP04'))
+    assert services.payment_holds(lp01) == []
+    assert set(services.payment_holds(lp04)) == {'KYC not approved by the GP', 'No verified bank account'}
+    assert services.tax_warnings(lp02, date(2026, 12, 4)) == ['W-8BEN-E expired 31.12.2025']
+    assert 'GIIN missing for a Financial Institution' in services.tax_warnings(lp04, date(2026, 12, 4))
+    missing = [c['type'] for c in services.kyc_checklist(lp02) if not c['doc']]
+    assert missing == ['ubo']
+
+
+def test_held_distribution_posts_to_a_held_account(demo, users):
+    from funds.models import BankAccount
+    lp03 = demo.partners.get(code='LP03')
+    BankAccount.objects.filter(partner=lp03).update(verified_on=None)
+    draft = Distribution.objects.get(state=Distribution.DRAFT)
+    services.approve_distribution(users['checker'], draft, override_reason='test')
+    line = LedgerEntry.objects.get(journal=f'DIST-{draft.pk}', partner=lp03)
+    assert line.account == 'Distributions held — LP' and 'No verified bank account' in line.memo
+    other = LedgerEntry.objects.get(journal=f'DIST-{draft.pk}', partner__code='LP01')
+    assert other.account == 'Distributions payable — LP'
+
+
+@pytest.mark.parametrize('lang', ['en', 'ru'])
+def test_partner_card_renders_without_personal_ids(client, users, demo, lang):
+    client.force_login(users['gp'])
+    for p in demo.partners.all():
+        r = client.get(reverse('partner', args=[p.pk]) + f'?lang={lang}')
+        assert r.status_code == 200
+        assert b'DEMO0000123' not in r.content            # ID number masked
+
+
+def test_admin_edits_are_logged_without_values(client, users, demo):
+    from funds.models import PersonalData
+    client.force_login(users['operator'])
+    person = PersonalData.objects.first()
+    url = reverse('admin:funds_personaldata_change', args=[person.pk])
+    assert client.get(url).status_code == 200
+    r = client.post(url, {'partner': person.partner_id, 'role': person.role, 'full_name': 'Changed Name',
+                          'nationality': person.nationality, 'id_document': 'Passport', 'id_number': 'SECRET999',
+                          'address': '', 'ownership_pct': ''})
+    assert r.status_code == 302
+    ev = Event.objects.filter(action='register.changed', object_type='PersonalData').latest('id')
+    assert ev.after == {'fields': ['full_name', 'id_number']}
+    assert 'SECRET999' not in str(ev.after) + str(ev.before) + ev.reason
+    client.force_login(users['checker'])                    # Approver cannot open personal data
+    assert client.get(url).status_code == 403
