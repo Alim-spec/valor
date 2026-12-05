@@ -418,3 +418,77 @@ def test_kzt_investment_cost_frozen_fair_value_at_closing_rate(demo):
     cost = investment_cost(inv)
     assert inv.currency == 'KZT' and cost.usd == D('35000000.00') and cost.weighted_rate == D('480')
     assert investment_fair_value_usd(inv) == D('41000000.00')
+
+
+def test_valuation_four_eyes_partial_and_full_write_off(demo, users):
+    """Valor review F4: valuations go through maker-checker; a partial write-down lowers NAV only,
+    a full write-off resolves the Investment (hurdle limb B, out of net invested cost)."""
+    from datetime import date
+
+    import pytest as _pytest
+
+    from funds import services
+    from funds.models import Event, Investment, Partner, Valuation
+    op, ck = users['operator'], users['checker']
+    inv3 = Investment.objects.get(code='INV3')
+    fv_before = services.investment_fair_value_usd(inv3)
+    v = services.propose_valuation(op, inv3, date(2026, 9, 30), Valuation.PARTIAL, D('15600000000'), D('520'),
+                                   'DCF, Q3 management accounts')
+    inv3.refresh_from_db()
+    assert services.investment_fair_value_usd(inv3) == fv_before        # nothing changes before approval
+    with _pytest.raises(services.SegregationOfDuties):
+        services.approve_valuation(op, v)
+    with _pytest.raises(ValueError):                                     # one open valuation per investment
+        services.propose_valuation(op, inv3, date(2026, 9, 30), Valuation.REVALUATION, D('1'), D('520'), 'x')
+    services.approve_valuation(ck, v)
+    inv3.refresh_from_db()
+    assert services.investment_fair_value_usd(inv3) == D('30000000.00') and inv3.status == Investment.UNREALISED
+    lp01 = Partner.objects.get(code='LP01')
+    nic_before = services._net_invested_cost(lp01, date(2026, 12, 31))
+    inv1 = Investment.objects.get(code='INV4')
+    full = services.propose_valuation(op, inv1, date(2026, 12, 31), Valuation.FULL, D('999'), D('1'), 'Insolvency')
+    assert full.fair_value_local == 0
+    services.approve_valuation(ck, full)
+    inv1.refresh_from_db()
+    assert inv1.status == Investment.WRITTEN_OFF and inv1.resolved_on == date(2026, 12, 31)
+    assert services._net_invested_cost(lp01, date(2026, 12, 31)) < nic_before
+    assert Event.objects.filter(action='valuation.approved').count() == 2
+
+
+def test_valuation_validation_and_rejection(demo, users):
+    from datetime import date
+
+    import pytest as _pytest
+
+    from funds import services
+    from funds.models import Investment, Valuation
+    op, ck = users['operator'], users['checker']
+    inv = Investment.objects.get(code='INV3')
+    with _pytest.raises(ValueError):          # a write-down must be below the current value
+        services.propose_valuation(op, inv, date(2026, 9, 30), Valuation.PARTIAL, inv.fair_value_local * 2,
+                                   D('520'), 'x')
+    with _pytest.raises(ValueError):          # basis is required
+        services.propose_valuation(op, inv, date(2026, 9, 30), Valuation.REVALUATION, D('1'), D('520'), ' ')
+    v = services.propose_valuation(op, inv, date(2026, 9, 30), Valuation.REVALUATION, D('1'), D('520'), 'x')
+    services.reject_valuation(ck, v, 'Wrong multiple')
+    v.refresh_from_db()
+    inv.refresh_from_db()
+    assert v.state == Valuation.REJECTED and inv.fair_value_local != D('1')
+
+
+def test_valuation_screens(client, users):
+    from funds.models import Investment, Valuation
+    client.force_login(users['operator'])
+    inv = Investment.objects.get(code='INV3')
+    r = client.post(reverse('investments'), {'investment': inv.pk, 'as_of': '2026-09-30', 'kind': 'revaluation',
+                                             'fair_value': '22 000 000 000', 'rate': '', 'basis': 'EV/EBITDA'})
+    assert r.status_code == 302
+    v = Valuation.objects.get()
+    assert v.fair_value_local == D('22000000000') and v.closing_rate == inv.closing_rate
+    html = client.get(reverse('investments')).content.decode()
+    assert 'valuation_decide' not in html and f'/valuations/{v.pk}/decide/' not in html   # maker sees no buttons
+    client.force_login(users['checker'])
+    assert f'/valuations/{v.pk}/decide/' in client.get(reverse('investments')).content.decode()
+    client.post(reverse('valuation_decide', args=[v.pk]), {'action': 'approve'})
+    inv.refresh_from_db()
+    assert inv.fair_value_local == D('22000000000')

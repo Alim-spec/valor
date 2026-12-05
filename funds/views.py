@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 from django.contrib import messages
@@ -16,7 +16,7 @@ from engine.sla import FAA_SLA, assess_nav_error, quarter_timeline
 
 from . import golden, services
 from .i18n import translate
-from .models import AdminInvoice, Distribution, Event, Fund, Investment, LedgerEntry, Partner
+from .models import AdminInvoice, Distribution, Event, Fund, Investment, LedgerEntry, Partner, Valuation
 
 ADMINISTRATOR, APPROVER = 'Administrator', 'Approver'
 
@@ -111,13 +111,63 @@ def capital_accounts(request):
     return render(request, 'funds/capital_accounts.html', {'summary': summary, 'as_of': as_of})
 
 
+def _amount(text):
+    return D((text or '').replace('\u00a0', '').replace(' ', '').replace(',', '.'))
+
+
 def investments(request):
     fund = fund_or_404()
+    last_q_end = services.quarter_bounds(today())[0] - timedelta(days=1)
+    form = {'as_of': last_q_end.isoformat(), 'kind': Valuation.REVALUATION}
+    if request.method == 'POST':
+        if not in_group(request.user, ADMINISTRATOR):
+            return HttpResponseForbidden('Administrator role required')
+        form = {k: request.POST.get(k, '') for k in ('investment', 'as_of', 'kind', 'fair_value', 'rate', 'basis')}
+        try:
+            inv = fund.investments.get(pk=form['investment'])
+            on = datetime.strptime(form['as_of'], '%Y-%m-%d').date()
+            if form['kind'] not in dict(Valuation.KINDS):
+                raise ValueError('Choose the kind of valuation')
+            fv = _amount(form['fair_value'] or '0')
+            rate = _amount(form['rate']) if form['rate'].strip() else inv.closing_rate
+            val = services.propose_valuation(request.user, inv, on, form['kind'], fv, rate, form['basis'])
+            messages.success(request, translate('Valuation submitted for four-eyes approval',
+                                                getattr(request, 'lang', 'en')) + f' #{val.pk}')
+            return redirect('investments')
+        except Investment.DoesNotExist:
+            messages.error(request, 'Choose an investment')
+        except (InvalidOperation, ValueError) as e:
+            messages.error(request, translate(str(e) or 'Enter a valid amount', getattr(request, 'lang', 'en')))
     rows = []
     for inv in fund.investments.all():
         cost = services.investment_cost(inv)
         rows.append({'inv': inv, 'cost': cost, 'fv_usd': services.investment_fair_value_usd(inv)})
-    return render(request, 'funds/investments.html', {'rows': rows})
+    return render(request, 'funds/investments.html', {
+        'rows': rows, 'form': form, 'kinds': Valuation.KINDS,
+        'open_investments': fund.investments.exclude(status__in=[Investment.REALISED, Investment.WRITTEN_OFF]),
+        'valuations': Valuation.objects.filter(investment__fund=fund).select_related(
+            'investment', 'created_by', 'approved_by'),
+        'can_make': in_group(request.user, ADMINISTRATOR), 'can_check': in_group(request.user, APPROVER),
+    })
+
+
+@require_POST
+def valuation_decide(request, pk):
+    fund = fund_or_404()
+    val = get_object_or_404(Valuation, pk=pk, investment__fund=fund)
+    if not in_group(request.user, APPROVER):
+        return HttpResponseForbidden('Approver role required')
+    lang = getattr(request, 'lang', 'en')
+    try:
+        if request.POST.get('action') == 'approve':
+            services.approve_valuation(request.user, val)
+            messages.success(request, translate('Valuation approved: NAV updated', lang))
+        else:
+            services.reject_valuation(request.user, val, request.POST.get('reason') or 'Rejected by checker')
+            messages.info(request, translate('Rejected', lang))
+    except (services.SegregationOfDuties, ValueError) as e:
+        messages.error(request, translate(str(e), lang))
+    return redirect('investments')
 
 
 def _parse_distribution_form(request, fund):

@@ -26,7 +26,7 @@ from engine.waterfall import (
 
 from .models import (
     AdminFeeIndexation, AdminInvoice, CalendarOverride, Commitment, Contribution, Distribution, Event, Fund,
-    Investment, LedgerEntry, Partner,
+    Investment, LedgerEntry, Partner, Valuation,
 )
 
 WATERFALL_KINDS = (Partner.LP, Partner.SPONSOR, Partner.FEEDER)
@@ -422,6 +422,72 @@ def reject_distribution(user, dist: Distribution, reason: str):
     dist.state = Distribution.REJECTED
     dist.save(update_fields=['state'])
     log(user, 'distribution.rejected', dist, fund=dist.fund, after={'state': 'rejected'}, reason=reason)
+
+
+# ---------- Valuations (four-eyes) ----------
+
+def propose_valuation(user, inv: Investment, as_of: date, kind: str, fair_value_local, closing_rate,
+                      basis: str) -> Valuation:
+    """Maker step. Nothing changes in NAV until another user approves (NFR-04)."""
+    fv, rate = D(fair_value_local), D(closing_rate)
+    if inv.status in (Investment.REALISED, Investment.WRITTEN_OFF):
+        raise ValueError('The investment is already realised or written off')
+    if inv.valuations.filter(state=Valuation.DRAFT).exists():
+        raise ValueError('A valuation of this investment is already awaiting approval')
+    if not basis.strip():
+        raise ValueError('State the valuation basis (method and evidence)')
+    if rate <= 0:
+        raise ValueError('The closing rate must be positive')
+    if kind == Valuation.FULL:
+        fv = ZERO
+    elif fv < 0:
+        raise ValueError('Fair value cannot be negative')
+    elif kind == Valuation.PARTIAL and not (ZERO < fv < D(inv.fair_value_local)):
+        raise ValueError('A partial write-down must be above zero and below the current fair value')
+    val = Valuation.objects.create(investment=inv, as_of=as_of, kind=kind, fair_value_local=fv, closing_rate=rate,
+                                   basis=basis.strip(), created_by=user)
+    log(user, 'valuation.proposed', val, fund=inv.fund,
+        after={'investment': inv.code, 'kind': kind, 'fair_value_local': str(fv), 'closing_rate': str(rate),
+               'as_of': as_of.isoformat()}, reason=basis.strip())
+    return val
+
+
+@transaction.atomic
+def approve_valuation(user, val: Valuation) -> Valuation:
+    """Checker step: the approver cannot be the maker. Applies the value; a full write-off resolves
+    the Investment (hurdle limb B, cl. 8.2(b)(i)(B); out of net invested cost, cl. 9.3(a)(ii))."""
+    val = Valuation.objects.select_for_update().select_related('investment').get(pk=val.pk)
+    if val.state != Valuation.DRAFT:
+        raise ValueError('Only a valuation awaiting approval can be approved')
+    if val.created_by_id == user.pk:
+        raise SegregationOfDuties('The maker of a valuation cannot approve it')
+    inv = val.investment
+    before = {'fair_value_local': str(inv.fair_value_local), 'closing_rate': str(inv.closing_rate),
+              'status': inv.status}
+    val.previous_fair_value_local, val.previous_closing_rate = inv.fair_value_local, inv.closing_rate
+    inv.fair_value_local, inv.closing_rate = val.fair_value_local, val.closing_rate
+    if val.kind == Valuation.FULL:
+        inv.status = Investment.WRITTEN_OFF
+        inv.resolved_on = val.as_of
+    inv.save()
+    val.state, val.approved_by, val.decided_at = Valuation.APPROVED, user, timezone.now()
+    val.save()
+    log(user, 'valuation.approved', val, fund=inv.fund, before=before,
+        after={'fair_value_local': str(inv.fair_value_local), 'closing_rate': str(inv.closing_rate),
+               'status': inv.status}, reason=val.basis)
+    return val
+
+
+def reject_valuation(user, val: Valuation, reason: str) -> Valuation:
+    if val.state != Valuation.DRAFT:
+        raise ValueError('Only a valuation awaiting approval can be rejected')
+    if val.created_by_id == user.pk:
+        raise SegregationOfDuties('The maker of a valuation cannot reject it; ask the checker')
+    val.state, val.approved_by, val.decided_at = Valuation.REJECTED, user, timezone.now()
+    val.decision_reason = reason
+    val.save()
+    log(user, 'valuation.rejected', val, fund=val.investment.fund, after={'state': 'rejected'}, reason=reason)
+    return val
 
 
 # ---------- Capital accounts and performance ----------

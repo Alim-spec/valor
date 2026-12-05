@@ -209,6 +209,34 @@ class Investment(models.Model):
         return f'{self.code} {self.name}'
 
 
+class Valuation(models.Model):
+    """Quarterly valuation of an Investment, four-eyes (Valor review F4, NFR-04): the maker proposes,
+    another user approves; only then do the fair value and status change. A partial write-down only
+    lowers fair value (NAV): the Investment stays unresolved for the cl. 8.2(b)(i) hurdle and the fee
+    base. A full write-off resolves it (limb B of the hurdle; out of net invested cost)."""
+    REVALUATION, PARTIAL, FULL = 'revaluation', 'partial', 'full'
+    KINDS = [(REVALUATION, 'Revaluation'), (PARTIAL, 'Partial write-down'), (FULL, 'Full write-off')]
+    DRAFT, APPROVED, REJECTED = 'draft', 'approved', 'rejected'
+    STATES = [(DRAFT, 'Awaiting approval'), (APPROVED, 'Approved'), (REJECTED, 'Rejected')]
+    investment = models.ForeignKey(Investment, on_delete=models.PROTECT, related_name='valuations')
+    as_of = models.DateField(help_text='Valuation date (quarter-end)')
+    kind = models.CharField(max_length=12, choices=KINDS, default=REVALUATION)
+    fair_value_local = models.DecimalField(**MONEY)
+    closing_rate = models.DecimalField(**RATE, default=Decimal('1'), help_text='local per 1 USD')
+    previous_fair_value_local = models.DecimalField(**MONEY, null=True, blank=True)
+    previous_closing_rate = models.DecimalField(**RATE, null=True, blank=True)
+    basis = models.CharField(max_length=300, help_text='Method and evidence (IPEV), e.g. "EV/EBITDA 6,0x, Q3 accounts"')
+    state = models.CharField(max_length=10, choices=STATES, default=DRAFT)
+    created_by = models.ForeignKey('auth.User', on_delete=models.PROTECT, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+    approved_by = models.ForeignKey('auth.User', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decision_reason = models.CharField(max_length=300, blank=True)
+
+    class Meta:
+        ordering = ['-as_of', '-id']
+
+
 class Contribution(models.Model):
     """Actual funding of a drawdown by one partner, with USD equivalent and the dealt rate (FX-01)."""
     INVESTMENT, FEE, EXPENSES = 'investment', 'fee', 'expenses'

@@ -146,3 +146,4 @@ class CalendarOverrideAdmin(Audited):
 class AdminFeeIndexationAdmin(admin.ModelAdmin):
     list_display = ('fund', 'anniversary', 'cpi_change', 'notified_on')
 
+admin.site.register(models.Valuation, ReadOnly)
