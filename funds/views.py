@@ -17,8 +17,9 @@ from engine.sla import FAA_SLA, assess_nav_error, quarter_timeline
 from . import golden, services
 from .i18n import translate
 from .models import AdminInvoice, Distribution, Event, Fund, Investment, LedgerEntry, Partner, Valuation
+from .models import InvestorStatement
 
-ADMINISTRATOR, APPROVER = 'Administrator', 'Approver'
+ADMINISTRATOR, APPROVER, GP = 'Administrator', 'Approver', 'GP'
 
 
 def today():
@@ -98,6 +99,7 @@ def partner(request, pk):
         'checklist': checklist, 'kyc_done': sum(1 for c in checklist if c['doc']),
         'side_letters': p.side_letters.all(), 'persons': p.persons.all(),
         'effects': services.side_letter_effects(p, as_of),
+        'statements': p.statements.all(),
         'holds': services.payment_holds(p) if p.kind in services.WATERFALL_KINDS else [],
         'tax_warnings': services.tax_warnings(p, as_of) if p.kind in services.WATERFALL_KINDS else [],
         'can_edit': in_group(request.user, ADMINISTRATOR),
@@ -345,3 +347,59 @@ def audit(request):
         'events': Event.objects.filter(fund=fund).select_related('actor')[:200],
         'ledger': LedgerEntry.objects.filter(fund=fund).select_related('partner', 'actor').order_by('-id')[:100],
     })
+
+
+def _last_quarter_end(on: date) -> date:
+    return services.quarter_bounds(on)[0] - timedelta(days=1)
+
+
+def statements(request):
+    fund = fund_or_404()
+    lang = getattr(request, 'lang', 'en')
+    try:
+        end = datetime.strptime(request.GET.get('q') or request.POST.get('q') or '', '%Y-%m-%d').date()
+    except ValueError:
+        end = _last_quarter_end(today())
+    if request.method == 'POST':
+        action = request.POST.get('action')
+        try:
+            if action == 'prepare':
+                if not in_group(request.user, ADMINISTRATOR):
+                    return HttpResponseForbidden('Administrator role required')
+                services.prepare_statements(request.user, fund, end)
+                messages.success(request, translate('Statements prepared — awaiting GP approval', lang))
+            elif action == 'approve':
+                if not in_group(request.user, GP):
+                    return HttpResponseForbidden('GP role required')
+                services.approve_statements(request.user, fund, end)
+                messages.success(request, translate('Statements approved by the GP and frozen', lang))
+        except (services.SegregationOfDuties, ValueError) as e:
+            messages.error(request, translate(str(e), lang))
+        return redirect(f"{reverse('statements')}?q={end.isoformat()}")
+    items = list(fund.statements.filter(period_end=end).select_related('partner', 'prepared_by', 'approved_by'))
+    for st in items:
+        st.closing = D(st.data['closing'])
+    quarters = sorted({q for q in fund.statements.values_list('period_end', flat=True)} | {end}, reverse=True)
+    return render(request, 'funds/statements.html', {
+        'end': end, 'items': items, 'quarters': quarters,
+        'has_draft': any(st.state == InvestorStatement.DRAFT for st in items),
+        'all_approved': bool(items) and all(st.state == InvestorStatement.APPROVED for st in items),
+        'can_prepare': in_group(request.user, ADMINISTRATOR),
+        'can_approve': in_group(request.user, GP),
+    })
+
+
+def statement_pdf(request, pk, lang):
+    from .reports import statement_pdf as render_pdf
+    fund = fund_or_404()
+    st = get_object_or_404(InvestorStatement, pk=pk, fund=fund)
+    if lang not in ('en', 'ru'):
+        lang = 'en'
+    if st.state == InvestorStatement.APPROVED:
+        body = bytes(st.pdf_ru if lang == 'ru' else st.pdf_en)
+    else:
+        body = render_pdf(st, lang)      # draft: rendered on the fly, watermarked
+    name = f'{fund.code}_{st.partner.code}_capital_statement_{st.period_end:%Y-%m-%d}_{lang}.pdf'
+    resp = HttpResponse(body, content_type='application/pdf')
+    resp['Content-Disposition'] = f'inline; filename="{name}"'
+    return resp

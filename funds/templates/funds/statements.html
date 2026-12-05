@@ -1,0 +1,36 @@
+{% extends "funds/base.html" %}{% load valor %}
+{% block title %}{% t "Investor statements" %}{% endblock %}
+{% block content %}
+<h1>{% t "Investor statements" %}</h1>
+<p class="sub">{% t "FAA Annex D 2.4 · prepared by the Administrator, released only after written GP approval (Annex D 4.1) · PDF in English and Russian" %}</p>
+
+<div class="card">
+  <form method="get" class="inline">
+    <div><label>{% t "Quarter ending" %}</label><input type="date" name="q" value="{{ end|date:'Y-m-d' }}"></div>
+    <button class="btn light">{% t "Show" %}</button>
+  </form>
+  {% if quarters|length > 1 %}<p class="note">{% for q in quarters %}<a href="?q={{ q|date:'Y-m-d' }}">{{ q|date:"d.m.Y" }}</a>{% if not forloop.last %} · {% endif %}{% endfor %}</p>{% endif %}
+  <form method="post" class="inline">
+    {% csrf_token %}<input type="hidden" name="q" value="{{ end|date:'Y-m-d' }}">
+    {% if can_prepare and not all_approved %}<button class="btn" name="action" value="prepare">{% t "Prepare drafts" %}</button>{% endif %}
+    {% if can_approve and has_draft %}<button class="btn ok" name="action" value="approve">{% t "Approve and release (GP)" %}</button>{% endif %}
+  </form>
+</div>
+
+<div class="card scroll">
+  <h2>{% t "Quarter" %} {{ end|date:"d.m.Y" }}</h2>
+  <table>
+    <tr><th>{% t "Partner" %}</th><th class="n">{% t "Closing capital" %}</th><th>{% t "Status" %}</th><th>{% t "Prepared by" %}</th><th>PDF</th><th>SHA-256</th></tr>
+    {% for st in items %}
+    <tr>
+      <td><a href="{% url 'partner' st.partner.pk %}"><strong>{{ st.partner.code }}</strong> {{ st.partner.name }}</a></td>
+      <td class="n">{{ st.closing|money }}</td>
+      <td>{% if st.state == 'approved' %}<span class="tag ok">{% t "Approved" %}</span> <span class="note">{{ st.approved_by.username }}, {{ st.approved_at|date:"d.m.Y H:i" }}</span>{% else %}<span class="tag warn">{% t "Draft" %}</span>{% endif %}</td>
+      <td>{{ st.prepared_by.username }}</td>
+      <td><a href="{% url 'statement_pdf' st.pk 'en' %}" target="_blank">EN</a> · <a href="{% url 'statement_pdf' st.pk 'ru' %}" target="_blank">RU</a></td>
+      <td class="mono note">{{ st.sha256_en|slice:":12"|default:"—" }}</td>
+    </tr>
+    {% empty %}<tr><td colspan="6" class="note">{% t "None" %}</td></tr>{% endfor %}
+  </table>
+</div>
+{% endblock %}

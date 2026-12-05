@@ -43,3 +43,11 @@ def get(d, key):
 @register.filter
 def tr(text, lang):
     return translate(str(text), lang)
+
+
+@register.filter
+def neg(value):
+    """Sign flip for display: an outflow shown as a negative line."""
+    if value in (None, ''):
+        return value
+    return -Decimal(str(value))

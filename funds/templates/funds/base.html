@@ -26,6 +26,7 @@
       <a href="{% url 'distributions' %}" class="{% if n == 'distributions' or n == 'distribution' %}on{% endif %}">{% t "Distributions" %}</a>
       <a href="{% url 'fees' %}" class="{% if n == 'fees' %}on{% endif %}">{% t "Management fee" %}</a>
       <a href="{% url 'equalisation' %}" class="{% if n == 'equalisation' %}on{% endif %}">{% t "Equalisation" %}</a>
+      <a href="{% url 'statements' %}" class="{% if n == 'statements' %}on{% endif %}">{% t "Investor statements" %}</a>
       <div class="group">FAA</div>
       <a href="{% url 'service_levels' %}" class="{% if n == 'service_levels' %}on{% endif %}">{% t "FAA service levels" %}</a>
       <a href="{% url 'billing' %}" class="{% if n == 'billing' %}on{% endif %}">{% t "Valor billing" %}</a>

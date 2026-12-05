@@ -17,7 +17,7 @@ from engine.sla import BusinessCalendar, kz_calendar_holidays
 from engine.equalisation import Drawdown, equalise
 from engine.fees import (add_years, admission_quarter_fee, apply_offset, fee_basis, quarter_bounds, quarter_fee,
                          quarters_between)
-from engine.fx import AcquisitionCost, translate_investment, usd_acquisition_cost
+from engine.fx import AcquisitionCost, translate, translate_investment, usd_acquisition_cost
 from engine.irr import preferred_return_outstanding, xirr
 from engine.money import ZERO, D, allocate, rnd
 from engine.waterfall import (
@@ -26,7 +26,7 @@ from engine.waterfall import (
 
 from .models import (
     AdminFeeIndexation, AdminInvoice, CalendarOverride, Commitment, Contribution, Distribution, Event, Fund,
-    Investment, LedgerEntry, Partner, Valuation,
+    InvestorStatement, Investment, LedgerEntry, Partner, Valuation,
 )
 
 WATERFALL_KINDS = (Partner.LP, Partner.SPONSOR, Partner.FEEDER)
@@ -92,26 +92,51 @@ def investment_fair_value_usd(inv: Investment) -> Decimal:
     return translate_investment(investment_cost(inv), inv.fair_value_local, inv.closing_rate).fair_value_usd
 
 
-def funding_by_partner(inv: Investment) -> dict:
+def fair_value_usd_on(inv: Investment, on: date) -> Decimal:
+    """Fair value at a past date: the latest approved Valuation on or before it, translated at its
+    closing rate. Before any valuation the Investment is carried at cost; an Investment with no
+    valuation history at all is carried at its current fair value."""
+    if inv.acquired > on or (inv.resolved_on and inv.resolved_on <= on):
+        return ZERO
+    vals = inv.valuations.filter(state='approved')
+    v = vals.filter(as_of__lte=on).order_by('-as_of', '-id').first()
+    if v is not None:
+        return translate(D(v.fair_value_local), D(v.closing_rate))
+    if vals.exists():
+        tranches = [(c.amount_local, c.fx_rate) for c in inv.contributions.filter(funded_date__lte=on)]
+        return usd_acquisition_cost(tranches).usd if tranches else ZERO
+    return investment_fair_value_usd(inv)
+
+
+def funding_by_partner(inv: Investment, as_of: date | None = None) -> dict:
     out = defaultdict(lambda: ZERO)
-    for c in inv.contributions.filter(funded_date__isnull=False):
+    qs = inv.contributions.filter(funded_date__isnull=False)
+    if as_of:
+        qs = qs.filter(funded_date__lte=as_of)
+    for c in qs:
         out[c.partner_id] += c.amount_usd
     return dict(out)
 
 
 # ---------- Waterfall ----------
 
-def lp_state(partner: Partner, *, exclude: Distribution | None = None) -> LPState:
-    """Rebuild the cumulative waterfall position from approved distributions (replay)."""
+def lp_state(partner: Partner, *, exclude: Distribution | None = None, as_of: date | None = None) -> LPState:
+    """Rebuild the cumulative waterfall position from approved distributions (replay), optionally
+    as at a past date (contributions funded and distributions made on or before it)."""
     funding = defaultdict(lambda: ZERO)
     expenses = ZERO
-    for c in partner.contributions.filter(funded_date__isnull=False):
+    contribs = partner.contributions.filter(funded_date__isnull=False)
+    if as_of:
+        contribs = contribs.filter(funded_date__lte=as_of)
+    for c in contribs:
         if c.purpose == Contribution.INVESTMENT and c.investment_id:
             funding[c.investment_id] += c.amount_usd
         else:
             expenses += c.amount_usd
     st = LPState(funding=dict(funding), expenses=expenses)
     qs = Distribution.objects.filter(fund=partner.fund, state=Distribution.APPROVED).order_by('date', 'id')
+    if as_of:
+        qs = qs.filter(date__lte=as_of)
     if exclude and exclude.pk:
         qs = qs.exclude(pk=exclude.pk)
     for dist in qs:
@@ -292,6 +317,12 @@ def pref_accrued(partner: Partner, state: LPState, as_of: date, *, investment_id
         terms.hurdle_rate, terms.day_count, terms.hurdle_compounding,
     )
     return rnd(outstanding + state.pref_paid)
+
+
+def fund_statuses_on(fund, on: date) -> dict:
+    """Engine statuses as they stood on a date: resolved only once resolved_on has passed."""
+    return {i.pk: ENGINE_STATUS[i.status] if i.resolved_on and i.resolved_on <= on else UNREALISED
+            for i in fund.investments.all()}
 
 
 def fund_statuses(fund, override: dict | None = None) -> dict:
@@ -521,10 +552,11 @@ def capital_accounts(fund: Fund, as_of: date) -> list[CapitalAccount]:
     terms, _ = terms_of(fund)
     comm = commitments(fund, as_of)
     total_comm = sum((comm.get(p.pk, ZERO) for p in waterfall_partners(fund)), ZERO)
-    unrealised = [i for i in fund.investments.all() if i.status in (Investment.UNREALISED, Investment.PARTIAL)]
-    fv = {i.pk: investment_fair_value_usd(i) for i in unrealised}
-    funding = {i.pk: funding_by_partner(i) for i in unrealised}
-    statuses = fund_statuses(fund)
+    unrealised = [i for i in fund.investments.all()
+                  if i.acquired <= as_of and not (i.resolved_on and i.resolved_on <= as_of)]
+    fv = {i.pk: fair_value_usd_on(i, as_of) for i in unrealised}
+    funding = {i.pk: funding_by_partner(i, as_of) for i in unrealised}
+    statuses = fund_statuses_on(fund, as_of)
     out = []
     for p in waterfall_partners(fund):
         ca = CapitalAccount(partner=p, commitment=comm.get(p.pk, ZERO))
@@ -544,7 +576,7 @@ def capital_accounts(fund: Fund, as_of: date) -> list[CapitalAccount]:
                 for i in range(4):
                     ca.tiers[i] += D(r['tiers'][i]['lp'])
                 flows.append((dist.date, D(r['to_lp'])))
-        st = lp_state(p)
+        st = lp_state(p, as_of=as_of)
         ca.pref_accrued = pref_accrued(p, st, as_of, terms=terms)
         ca.clawback_exposure = clawback_exposure(terms, st, ca.pref_accrued)
         hypothetical = []
@@ -801,3 +833,120 @@ def draft_admin_invoice(fund, approved_nav, notices, onboardings=0, include_esta
     return quarterly_invoice(FAA_SCHEDULE, approved_nav=approved_nav, notices=notices, onboardings=onboardings,
                              include_establishment=include_establishment, period_start=period_start,
                              period_end=period_end, cpi_changes=cpi_changes_for(fund, period_start or date.max))
+
+
+# ---------- Investor reporting: quarterly capital account statement ----------
+
+class StatementsLocked(ValueError):
+    pass
+
+
+def capital_statement(partner: Partner, start: date, end: date) -> dict:
+    """One LP's capital account for a period (FAA Annex D 2.4): opening balance, contributions,
+    distributions, allocation of profit/loss, management fee and carried interest impact, closing
+    balance, unfunded commitment, ownership. Balances are the LP's share of partners' capital on a
+    hypothetical liquidation at fair value (the same basis as the Capital accounts page)."""
+    fund = partner.fund
+    before = start - timedelta(days=1)
+    open_ca = next(a for a in capital_accounts(fund, before) if a.partner.pk == partner.pk)
+    close_ca = next(a for a in capital_accounts(fund, end) if a.partner.pk == partner.pk)
+    contribs = partner.contributions.filter(funded_date__range=(start, end))
+    by_purpose = defaultdict(lambda: ZERO)
+    for c in contribs:
+        by_purpose[c.purpose] += c.amount_usd
+    contributed = sum(by_purpose.values(), ZERO)
+    distributed, carry_paid = ZERO, ZERO
+    tiers = [ZERO] * 4
+    dist_rows = []
+    for dist in Distribution.objects.filter(fund=fund, state=Distribution.APPROVED, date__range=(start, end)):
+        r = dist.result['partners'].get(str(partner.pk))
+        if not r:
+            continue
+        distributed += D(r['to_lp'])
+        carry_paid += D(r['to_cir'])
+        for i in range(4):
+            tiers[i] += D(r['tiers'][i]['lp'])
+        dist_rows.append({'date': dist.date.isoformat(), 'investment': dist.investment.code, 'to_lp': str(r['to_lp'])})
+    carry_impact = carry_paid + close_ca.accrued_carry - open_ca.accrued_carry
+    net_pnl = close_ca.nav - open_ca.nav - contributed + distributed
+    fee = by_purpose.get(Contribution.FEE, ZERO)
+    s = lambda v: str(rnd(D(v)))    # noqa: E731
+    return {
+        'partner': {'code': partner.code, 'name': partner.name, 'jurisdiction': partner.jurisdiction},
+        'fund': {'code': fund.code, 'name': fund.name, 'currency': 'USD'},
+        'period_start': start.isoformat(), 'period_end': end.isoformat(),
+        'opening': s(open_ca.nav),
+        'contributions': s(contributed),
+        'contributions_investments': s(by_purpose.get(Contribution.INVESTMENT, ZERO)),
+        'contributions_fee': s(fee),
+        'contributions_expenses': s(contributed - by_purpose.get(Contribution.INVESTMENT, ZERO) - fee),
+        'distributions': s(distributed),
+        'distribution_tiers': [s(t) for t in tiers],
+        'distribution_rows': dist_rows,
+        'pnl_before_carry': s(net_pnl + carry_impact),
+        'management_fee': s(fee),
+        'carry_impact': s(carry_impact),
+        'carry_paid': s(carry_paid),
+        'carry_accrued_change': s(close_ca.accrued_carry - open_ca.accrued_carry),
+        'closing': s(close_ca.nav),
+        'commitment': s(close_ca.commitment),
+        'paid_in_to_date': s(close_ca.paid_in),
+        'distributed_to_date': s(close_ca.distributed),
+        'unfunded': s(close_ca.unfunded),
+        'ownership': str(close_ca.share.quantize(D('0.000001'))),
+        'pref_accrued': s(close_ca.pref_accrued),
+        'dpi': str(close_ca.dpi) if close_ca.dpi is not None else None,
+        'tvpi': str(close_ca.tvpi) if close_ca.tvpi is not None else None,
+        'irr': str(close_ca.irr) if close_ca.irr is not None else None,
+    }
+
+
+def statement_partners(fund: Fund, end: date):
+    """LPs with an effective Commitment at the period end (an LP awaiting its condition gets none)."""
+    comm = commitments(fund, end)
+    return [p for p in waterfall_partners(fund) if comm.get(p.pk)]
+
+
+@transaction.atomic
+def prepare_statements(user, fund: Fund, end: date) -> list[InvestorStatement]:
+    """Administrator step: compute (or recompute) the drafts for the quarter ending `end`."""
+    start = quarter_bounds(end)[0]
+    if end != quarter_bounds(end)[1]:
+        raise ValueError('Choose a quarter-end date')
+    if fund.statements.filter(period_end=end, state=InvestorStatement.APPROVED).exists():
+        raise StatementsLocked('Statements for this quarter are already approved by the GP')
+    out = []
+    for p in statement_partners(fund, end):
+        st, _ = InvestorStatement.objects.update_or_create(
+            partner=p, period_end=end,
+            defaults={'fund': fund, 'period_start': start, 'data': capital_statement(p, start, end),
+                      'prepared_by': user, 'state': InvestorStatement.DRAFT})
+        out.append(st)
+    log(user, 'statements.prepared', fund, fund=fund, after={'period_end': end.isoformat(),
+                                                            'partners': [st.partner.code for st in out]})
+    return out
+
+
+@transaction.atomic
+def approve_statements(user, fund: Fund, end: date) -> list[InvestorStatement]:
+    """GP step (FAA Annex D 4.1): written approval before release. The approver cannot be the person
+    who prepared them. Freezes figures and both PDFs with their SHA-256."""
+    import hashlib
+
+    from .reports import statement_pdf
+    drafts = list(fund.statements.select_for_update().filter(period_end=end, state=InvestorStatement.DRAFT))
+    if not drafts:
+        raise ValueError('No draft statements for this quarter')
+    if any(st.prepared_by_id == user.pk for st in drafts):
+        raise SegregationOfDuties('The person who prepared the statements cannot approve them')
+    now = timezone.now()
+    for st in drafts:
+        st.state, st.approved_by, st.approved_at = InvestorStatement.APPROVED, user, now
+        st.pdf_en, st.pdf_ru = statement_pdf(st, 'en'), statement_pdf(st, 'ru')
+        st.sha256_en = hashlib.sha256(st.pdf_en).hexdigest()
+        st.sha256_ru = hashlib.sha256(st.pdf_ru).hexdigest()
+        st.save()
+    log(user, 'statements.approved', fund, fund=fund,
+        after={'period_end': end.isoformat(), 'statements': {st.partner.code: st.sha256_en[:12] for st in drafts}},
+        reason='GP written approval (FAA Annex D 4.1)')
+    return drafts

@@ -543,3 +543,29 @@ class PersonalData(models.Model):
     def id_masked(self):
         return ('•••' + self.id_number[-3:]) if self.id_number else ''
 
+
+
+class InvestorStatement(models.Model):
+    """Quarterly capital account statement of one LP (FAA Annex A 5.2, Annex D 2.4). The administrator
+    prepares it; nothing goes to the LP without written GP approval (Annex D 4.1). On approval the
+    figures and both PDFs (EN, RU) are frozen; the SHA-256 lets anyone check a copy is unchanged."""
+    DRAFT, APPROVED = 'draft', 'approved'
+    STATES = [(DRAFT, 'Draft — awaiting GP approval'), (APPROVED, 'Approved by GP')]
+    fund = models.ForeignKey(Fund, on_delete=models.PROTECT, related_name='statements')
+    partner = models.ForeignKey(Partner, on_delete=models.PROTECT, related_name='statements')
+    period_start = models.DateField()
+    period_end = models.DateField()
+    data = models.JSONField(default=dict)
+    state = models.CharField(max_length=10, choices=STATES, default=DRAFT)
+    prepared_by = models.ForeignKey('auth.User', on_delete=models.PROTECT, related_name='+')
+    prepared_at = models.DateTimeField(auto_now=True)
+    approved_by = models.ForeignKey('auth.User', on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    approved_at = models.DateTimeField(null=True, blank=True)
+    pdf_en = models.BinaryField(null=True, blank=True)
+    pdf_ru = models.BinaryField(null=True, blank=True)
+    sha256_en = models.CharField(max_length=64, blank=True)
+    sha256_ru = models.CharField(max_length=64, blank=True)
+
+    class Meta:
+        ordering = ['-period_end', 'partner__code']
+        constraints = [models.UniqueConstraint(fields=['partner', 'period_end'], name='one_statement_per_quarter')]

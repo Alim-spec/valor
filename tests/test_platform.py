@@ -13,13 +13,13 @@ from funds.models import Distribution, Event, Fund, Investment, LedgerEntry
 pytestmark = pytest.mark.django_db
 
 PAGES = ['dashboard', 'register', 'capital_accounts', 'investments', 'distributions', 'fees', 'equalisation',
-         'service_levels', 'billing', 'acceptance', 'terms', 'audit']
+         'service_levels', 'billing', 'acceptance', 'terms', 'audit', 'statements']
 
 
 @pytest.fixture
 def demo(monkeypatch):
     monkeypatch.setenv('DEMO_PASSWORD', 'test-password-123')
-    call_command('seed_demo', verbosity=0)
+    call_command('seed_demo', verbosity=0, no_statements=True)
     return Fund.objects.get()
 
 
@@ -483,7 +483,7 @@ def test_valuation_screens(client, users):
     r = client.post(reverse('investments'), {'investment': inv.pk, 'as_of': '2026-09-30', 'kind': 'revaluation',
                                              'fair_value': '22 000 000 000', 'rate': '', 'basis': 'EV/EBITDA'})
     assert r.status_code == 302
-    v = Valuation.objects.get()
+    v = Valuation.objects.get(state=Valuation.DRAFT)
     assert v.fair_value_local == D('22000000000') and v.closing_rate == inv.closing_rate
     html = client.get(reverse('investments')).content.decode()
     assert 'valuation_decide' not in html and f'/valuations/{v.pk}/decide/' not in html   # maker sees no buttons
@@ -492,3 +492,69 @@ def test_valuation_screens(client, users):
     client.post(reverse('valuation_decide', args=[v.pk]), {'action': 'approve'})
     inv.refresh_from_db()
     assert inv.fair_value_local == D('22000000000')
+
+
+def test_capital_statement_reconciles_and_matches_capital_accounts(demo):
+    """FAA Annex D 2.4: opening + contributions − distributions + P&L − carry = closing; the closing
+    balance equals the Capital accounts page at the quarter end; past dates use past valuations."""
+    from datetime import date
+
+    from funds.models import Partner
+    from funds.services import capital_accounts, capital_statement
+    lp01 = Partner.objects.get(code='LP01')
+    d = capital_statement(lp01, date(2026, 7, 1), date(2026, 9, 30))
+    total = (D(d['opening']) + D(d['contributions']) - D(d['distributions']) + D(d['pnl_before_carry'])
+             - D(d['carry_impact']))
+    assert total == D(d['closing'])
+    ca = {a.partner.code: a for a in capital_accounts(demo, date(2026, 9, 30))}
+    assert D(d['closing']) == ca['LP01'].nav and D(d['unfunded']) == ca['LP01'].unfunded
+    assert D(d['distributions']) == D('23266666.67')         # Distribution #1 (30.09.2026)
+    assert D(d['opening']) > D(d['closing'])                 # INV1 at 60m on 30.06 before the exit
+
+
+def test_statements_prepare_then_gp_approves_and_freezes(demo, users):
+    import hashlib
+    from datetime import date
+
+    import pytest as _pytest
+
+    from funds import services
+    from funds.models import Event, InvestorStatement
+    op, gp = users['operator'], users['gp']
+    end = date(2026, 9, 30)
+    drafts = services.prepare_statements(op, demo, end)
+    assert sorted(s.partner.code for s in drafts) == ['LP01', 'LP02', 'LP03']   # LP04 awaits its condition
+    with _pytest.raises(services.SegregationOfDuties):
+        services.approve_statements(op, demo, end)
+    services.approve_statements(gp, demo, end)
+    st = InvestorStatement.objects.get(partner__code='LP01', period_end=end)
+    assert st.state == InvestorStatement.APPROVED and bytes(st.pdf_ru).startswith(b'%PDF')
+    assert hashlib.sha256(bytes(st.pdf_en)).hexdigest() == st.sha256_en
+    with _pytest.raises(services.StatementsLocked):
+        services.prepare_statements(op, demo, end)
+    assert Event.objects.filter(action='statements.approved').exists()
+
+
+def test_statements_screens_and_pdf_download(client, users):
+    from funds.models import InvestorStatement
+    client.force_login(users['operator'])
+    url = reverse('statements')
+    assert client.get(url).status_code == 200
+    client.post(url, {'q': '2026-09-30', 'action': 'prepare'})
+    st = InvestorStatement.objects.get(partner__code='LP02', period_end='2026-09-30')
+    r = client.get(reverse('statement_pdf', args=[st.pk, 'ru']))
+    assert r.status_code == 200 and r['Content-Type'] == 'application/pdf' and r.content.startswith(b'%PDF')
+    assert client.post(url, {'q': '2026-09-30', 'action': 'approve'}).status_code == 403   # not the GP
+    client.force_login(users['gp'])
+    client.post(url, {'q': '2026-09-30', 'action': 'approve'})
+    st.refresh_from_db()
+    assert st.state == InvestorStatement.APPROVED
+
+
+def test_seed_ships_approved_q2_statements(monkeypatch):
+    from funds.models import InvestorStatement
+    monkeypatch.setenv('DEMO_PASSWORD', 'test-password-123')
+    call_command('seed_demo', verbosity=0)
+    q2 = InvestorStatement.objects.filter(period_end='2026-06-30')
+    assert q2.count() == 3 and all(st.state == InvestorStatement.APPROVED for st in q2)
+    assert not InvestorStatement.objects.filter(period_end='2026-09-30').exists()

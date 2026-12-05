@@ -62,6 +62,10 @@ class Command(BaseCommand):
     help = 'Create the VCPEF demo fund: partners, drawdowns, equalisation, investments, distributions, FAA records'
 
     @transaction.atomic
+    def add_arguments(self, parser):
+        parser.add_argument('--no-statements', action='store_true',
+                            help='Skip the approved Q2 investor statements (PDFs); used by the test suite')
+
     def handle(self, *args, **opts):
         if Fund.objects.exists():
             self.stdout.write('Demo data already present; nothing to do')
@@ -247,6 +251,30 @@ class Command(BaseCommand):
         services.propose_distribution(op, fund, investments['INV4'], date(2026, 10, 30), D('5000000'),
                                       Investment.PARTIAL, cost_disposed=D('4500000'))
 
+        # --- Quarter-end valuation history (four-eyes, approved); the latest equals today's fair value.
+        # Capital account statements read it to value each Investment at the start of a quarter.
+        from funds.models import Valuation
+        history = [
+            # investment, as_of, kind, fair value (local), closing rate, basis
+            ('INV1', date(2025, 12, 31), Valuation.REVALUATION, '30000000', '1', 'Cost, recent acquisition'),
+            ('INV1', date(2026, 3, 31), Valuation.REVALUATION, '45000000', '1', 'EV/EBITDA 7,0x'),
+            ('INV1', date(2026, 6, 30), Valuation.REVALUATION, '60000000', '1', 'Signed SPA price, less costs'),
+            ('INV2', date(2025, 12, 31), Valuation.REVALUATION, '12000000', '1', 'Cost'),
+            ('INV2', date(2026, 3, 31), Valuation.PARTIAL, '6000000', '1', 'Covenant breach, 50% impairment'),
+            ('INV2', date(2026, 6, 30), Valuation.FULL, '0', '1', 'Insolvency filing'),
+            ('INV3', date(2025, 12, 31), Valuation.REVALUATION, '17500000000', '500', 'Cost in KZT'),
+            ('INV3', date(2026, 3, 31), Valuation.REVALUATION, '18900000000', '505', 'EV/Revenue 3,0x'),
+            ('INV3', date(2026, 6, 30), Valuation.REVALUATION, '20000000000', '510', 'EV/Revenue 3,2x'),
+            ('INV3', date(2026, 9, 30), Valuation.REVALUATION, str(D('41000000') * KZT_CLOSING_RATE),
+             str(KZT_CLOSING_RATE), 'EV/Revenue 3,4x'),
+            ('INV4', date(2026, 6, 30), Valuation.REVALUATION, '36000000', '1', 'Cost, recent acquisition'),
+            ('INV4', date(2026, 9, 30), Valuation.REVALUATION, '38000000', '1', 'EV/EBITDA 8,0x'),
+        ]
+        for code, on, kind, fv, rate, basis in history:
+            Valuation.objects.create(investment=investments[code], as_of=on, kind=kind, fair_value_local=D(fv),
+                                     closing_rate=D(rate), basis=basis, state=Valuation.APPROVED,
+                                     created_by=op, approved_by=ck)
+
         # --- FAA quarterly cycle (FAA cl. 3.4-3.5, Annex C)
         quarters = [
             # quarter end, inputs, draft, GP approved, final, NAV
@@ -304,6 +332,11 @@ class Command(BaseCommand):
                 total=total_amt, paid=paid,
             )
         pending_investor(fund)
+        if not opts.get('no_statements'):
+            # history: Q2 2026 statements prepared by the administrator and approved by the GP;
+            # Q3 2026 is left for the reviewer to prepare (operator) and approve (gp)
+            services.prepare_statements(op, fund, date(2026, 6, 30))
+            services.approve_statements(users['gp'], fund, date(2026, 6, 30))
         self.stdout.write(self.style.SUCCESS(
             f'Demo fund {fund.code}: 3 LPs, contributed {total:,.2f} USD (investments {invested:,.2f}, '
             f'fees {fee_total + fee_eq:,.2f}, expenses {expenses:,.2f}); equalisation LP03 catch-up '

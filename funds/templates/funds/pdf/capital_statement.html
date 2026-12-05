@@ -1,0 +1,96 @@
+{% load valor %}<!doctype html>
+<html lang="{{ lang }}"><head><meta charset="utf-8">
+<title>{% t "Capital account statement" %} {{ d.partner.code }} {{ d.period_end|date:"d.m.Y" }}</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm 20mm;
+    @bottom-left { content: "{{ d.fund.code }} · {{ d.partner.code }} · {% t 'Capital account statement' %} {{ d.period_end|date:'d.m.Y' }}"; font: 7.5pt "DejaVu Sans", sans-serif; color: #6b7280; }
+    @bottom-right { content: counter(page) " / " counter(pages); font: 7.5pt "DejaVu Sans", sans-serif; color: #6b7280; } }
+  body { font: 9.5pt/1.45 "DejaVu Sans", "Helvetica", sans-serif; color: #111827; }
+  .brand { display: flex; justify-content: space-between; border-bottom: 2px solid #0f2a4a; padding-bottom: 8px; margin-bottom: 14px; }
+  .brand b { font-size: 13pt; color: #0f2a4a; }
+  .muted { color: #6b7280; font-size: 8.5pt; }
+  h1 { font-size: 15pt; margin: 0 0 2px; color: #0f2a4a; }
+  h2 { font-size: 10.5pt; margin: 16px 0 6px; color: #0f2a4a; border-bottom: 1px solid #d1d5db; padding-bottom: 3px; }
+  table { width: 100%; border-collapse: collapse; }
+  td, th { padding: 4px 6px; vertical-align: top; }
+  th { text-align: left; font-weight: 600; color: #374151; font-size: 8.5pt; border-bottom: 1px solid #d1d5db; }
+  td.n, th.n { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  tr.sub td { color: #4b5563; padding-left: 18px; font-size: 8.8pt; }
+  tr.total td { font-weight: 700; border-top: 1.5px solid #111827; }
+  tr.line td { border-top: 1px solid #e5e7eb; }
+  .grid { display: flex; gap: 10px; }
+  .grid > div { flex: 1; background: #f3f4f6; border-radius: 4px; padding: 7px 9px; }
+  .grid .v { font-size: 11.5pt; font-weight: 700; }
+  .draft { position: fixed; top: 40%; left: 8%; transform: rotate(-30deg); font-size: 72pt; color: rgba(220, 38, 38, .12); font-weight: 800; }
+  .notes { font-size: 8pt; color: #4b5563; }
+  .notes li { margin-bottom: 3px; }
+  .approval { margin-top: 14px; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 4px; font-size: 8.5pt; }
+</style></head>
+<body>
+{% if draft %}<div class="draft">{% t "DRAFT" %}</div>{% endif %}
+<div class="brand">
+  <div><b>{{ d.fund.name }}</b><div class="muted">{% t "Fund administrator" %}: Valor Capital · AIFC</div></div>
+  <div class="muted" style="text-align:right">{% t "Confidential" %}<br>{% t "Currency" %}: USD</div>
+</div>
+
+<h1>{% t "Capital account statement" %}</h1>
+<div class="muted">{% t "Period" %} {{ d.period_start|date:"d.m.Y" }} – {{ d.period_end|date:"d.m.Y" }} · FAA Annex D 2.4</div>
+
+<h2>{% t "Limited Partner" %}</h2>
+<table>
+  <tr><td style="width:35%">{% t "Investor" %}</td><td><b>{{ d.partner.code }} · {{ d.partner.name }}</b></td></tr>
+  <tr><td>{% t "Jurisdiction" %}</td><td>{{ d.partner.jurisdiction|default:"—" }}</td></tr>
+  <tr><td>{% t "Ownership (share of Commitments)" %}</td><td>{{ d.ownership|pct:2 }}</td></tr>
+</table>
+
+<h2>{% t "Statement of changes in capital account" %}</h2>
+<table>
+  <tr><th></th><th class="n">USD</th></tr>
+  <tr><td>{% t "Opening capital balance" %} ({{ d.period_start|date:"d.m.Y" }})</td><td class="n">{{ d.opening|money }}</td></tr>
+  <tr class="line"><td>{% t "Contributions" %}</td><td class="n">{{ d.contributions|money }}</td></tr>
+  <tr class="sub"><td>{% t "of which for Investments" %}</td><td class="n">{{ d.contributions_investments|money }}</td></tr>
+  <tr class="sub"><td>{% t "of which Management Fee" %}</td><td class="n">{{ d.contributions_fee|money }}</td></tr>
+  <tr class="sub"><td>{% t "of which Partnership and organisational expenses" %}</td><td class="n">{{ d.contributions_expenses|money }}</td></tr>
+  <tr class="line"><td>{% t "Distributions" %}</td><td class="n">{{ d.distributions|neg|money }}</td></tr>
+  {% if d.distributions %}
+  <tr class="sub"><td>{% t "Return of capital" %}</td><td class="n">{{ d.distribution_tiers.0|money }}</td></tr>
+  <tr class="sub"><td>{% t "Preferred Return (8%)" %}</td><td class="n">{{ d.distribution_tiers.1|money }}</td></tr>
+  <tr class="sub"><td>{% t "Residual split (80%)" %}</td><td class="n">{{ d.distribution_tiers.3|money }}</td></tr>
+  {% endif %}
+  <tr class="line"><td>{% t "Allocation of Fund profit / (loss) before carried interest" %}</td><td class="n">{{ d.pnl_before_carry|money }}</td></tr>
+  <tr class="sub"><td>{% t "including Management Fee charged" %}</td><td class="n">{{ d.management_fee|neg|money }}</td></tr>
+  <tr class="line"><td>{% t "Carried interest" %}</td><td class="n">{{ d.carry_impact|neg|money }}</td></tr>
+  <tr class="sub"><td>{% t "paid to the Carried Interest Recipient from your distributions" %}</td><td class="n">{{ d.carry_paid|neg|money }}</td></tr>
+  <tr class="sub"><td>{% t "change in accrued (unrealised) carried interest" %}</td><td class="n">{{ d.carry_accrued_change|neg|money }}</td></tr>
+  <tr class="total"><td>{% t "Closing capital balance" %} ({{ d.period_end|date:"d.m.Y" }})</td><td class="n">{{ d.closing|money }}</td></tr>
+</table>
+
+<h2>{% t "Commitment" %}</h2>
+<div class="grid">
+  <div><div class="muted">{% t "Commitment" %}</div><div class="v">{{ d.commitment|money:0 }}</div></div>
+  <div><div class="muted">{% t "Paid-in to date" %}</div><div class="v">{{ d.paid_in_to_date|money:0 }}</div></div>
+  <div><div class="muted">{% t "Unfunded commitment" %}</div><div class="v">{{ d.unfunded|money:0 }}</div></div>
+  <div><div class="muted">{% t "Distributed to date" %}</div><div class="v">{{ d.distributed_to_date|money:0 }}</div></div>
+</div>
+
+<h2>{% t "Performance since inception" %}</h2>
+<table>
+  <tr><th>DPI</th><th>TVPI</th><th>{% t "Net IRR" %}</th><th class="n">{% t "Preferred Return accrued (LPA cl. 8.1)" %}</th></tr>
+  <tr><td>{{ d.dpi|default:"—" }}x</td><td>{{ d.tvpi|default:"—" }}x</td><td>{% if d.irr is not None %}{{ d.irr|pct:2 }}{% else %}—{% endif %}</td><td class="n">{{ d.pref_accrued|money }}</td></tr>
+</table>
+
+<h2>{% t "Notes" %}</h2>
+<ul class="notes">
+  <li>{% t "Capital balances are your share of partners' capital on a hypothetical liquidation of the portfolio at fair value through the distribution waterfall (LPA cl. 8.2, 9.2)." %}</li>
+  <li>{% t "Fair values are those approved for the quarter under the four-eyes valuation procedure; investments in tenge are carried at cost frozen at the Investment Exchange Rate and translated at the closing rate (IAS 21)." %}</li>
+  <li>{% t "Carried interest is shown as it affects your capital: amounts paid from your distributions and the change in the amount that would be due on liquidation at the period end." %}</li>
+  <li>{% t "This statement is prepared by the Administrator from the Fund's records and released only after written approval of the General Partner (FAA Annex D 4.1)." %}</li>
+</ul>
+
+<div class="approval">
+  {% if draft %}<b>{% t "DRAFT — not approved by the General Partner, not for distribution." %}</b>
+  {% else %}{% t "Approved by the General Partner" %}: <b>{{ st.approved_by.username }}</b>, {{ st.approved_at|date:"d.m.Y H:i" }}.
+  {% t "Prepared by" %}: {{ st.prepared_by.username }}.{% endif %}
+  <div class="muted">{% t "Generated" %} {{ generated|date:"d.m.Y H:i" }}</div>
+</div>
+</body></html>

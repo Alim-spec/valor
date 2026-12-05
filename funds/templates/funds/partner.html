@@ -93,6 +93,13 @@
   </table>
 </div>
 <div class="card scroll">
+  <h2>{% t "Investor documents" %}</h2>
+  <table>
+    {% for st in statements %}<tr><td>{% t "Capital account statement" %} {{ st.period_end|date:"d.m.Y" }}</td>
+      <td>{% if st.state == 'approved' %}<span class="tag ok">{% t "Approved" %}</span>{% else %}<span class="tag warn">{% t "Draft" %}</span>{% endif %}</td>
+      <td><a href="{% url 'statement_pdf' st.pk 'en' %}" target="_blank">EN</a> · <a href="{% url 'statement_pdf' st.pk 'ru' %}" target="_blank">RU</a></td></tr>
+    {% empty %}<tr><td class="note">—</td></tr>{% endfor %}
+  </table>
   <h2>{% t "Side letters" %}</h2>
   {% for sl in side_letters %}
     <p>{% if sl.dated %}{{ sl.dated|date:"d.m.Y" }}{% endif %} {% if sl.received %}<span class="tag ok">{% t "received" %}</span>{% else %}<span class="tag bad">{% t "not received by the administrator" %}</span>{% endif %}{% if sl.affects_calculations %} <span class="tag warn">{% t "changes calculations" %}</span>{% endif %}</p>
