@@ -147,6 +147,7 @@ class Command(BaseCommand):
         for code, name, sector, acquired, cost, fv in INVESTMENTS:
             inv = Investment.objects.create(fund=fund, code=code, name=name, sector=sector,
                                             holding_entity=f'VCPEF Holdco {code[-1]}', acquired=acquired,
+                                            country='Kazakhstan',
                                             fair_value_local=D(fv))
             investments[code] = inv
             drawdown(acquired, Contribution.INVESTMENT, pro_rata(acquired, cost), inv)
@@ -356,12 +357,19 @@ def investor_cards(lp):
                                        reference='Document repository (demo)')
         PersonalData.objects.create(partner=p, role=PersonalData.DIRECTOR, full_name=f'Director of {code} (fictitious)',
                                     nationality='—', id_document='Passport', id_number='DEMO0000123')
+    # like the executed EPFIL letter: 50% fee discount and no investment calls until USD 100m committed
+    SideLetter.objects.create(partner=lp['LP01'], dated=date(2024, 10, 30), received=True, reference='SL-LP01',
+                              terms=[{'kind': 'fee', 'text': '50% Management Fee discount until aggregate '
+                                                             'Commitments reach USD 100m'},
+                                     {'kind': 'other', 'text': 'No drawdowns for Investments until USD 100m'}],
+                              affects_calculations=True, fee_discount=D('0.5'), fee_discount_until=D('100000000'),
+                              investment_calls_from=D('100000000'), mfn=True)
     SideLetter.objects.create(partner=lp['LP02'], dated=date(2024, 10, 30), received=True, reference='SL-LP02',
-                              terms=[{'kind': 'mfn', 'text': 'Most-favoured-nation election'}])
+                              terms=[{'kind': 'mfn', 'text': 'Most-favoured-nation election'}], mfn=True)
     SideLetter.objects.create(partner=lp['LP03'], dated=date(2025, 10, 28), received=True, reference='SL-LP03',
                               terms=[{'kind': 'excuse', 'text': 'Excused from tobacco investments'},
                                      {'kind': 'reporting', 'text': 'Quarterly ESG summary'}],
-                              affects_calculations=True)
+                              affects_calculations=True, excuse_right=True)
 
 
 def pending_investor(fund):
@@ -380,5 +388,13 @@ def pending_investor(fund):
         document='Subscription Agreement (demo), clause 27')
     BankAccount.objects.create(partner=p, bank='Demo Bank Tashkent', correspondent='Demo correspondent bank',
                                account='UZ00DEMO0000000LP04')
-    SideLetter.objects.create(partner=p, received=False, reference='Referenced in clause 27; copy not received')
+    # like the executed UzDIF letter: fee discount until USD 100m; investment calls only from USD 150m,
+    # except investees in Uzbekistan; excuse right; MFN
+    SideLetter.objects.create(
+        partner=p, dated=date(2026, 11, 20), received=True, reference='SL-LP04 (demo of the UzDIF terms)',
+        terms=[{'kind': 'fee', 'text': '50% Management Fee discount until aggregate Commitments reach USD 100m'},
+               {'kind': 'other', 'text': 'Investment drawdowns only from USD 150m, except Uzbek investees'},
+               {'kind': 'excuse', 'text': 'Excuse from Restricted Investments'}],
+        affects_calculations=True, fee_discount=D('0.5'), fee_discount_until=D('100000000'),
+        investment_calls_from=D('150000000'), investment_calls_exempt='Uzbekistan', excuse_right=True, mfn=True)
 

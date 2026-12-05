@@ -191,6 +191,7 @@ class Investment(models.Model):
     name = models.CharField(max_length=200)
     sector = models.CharField(max_length=100, blank=True)
     holding_entity = models.CharField(max_length=200, blank=True)
+    country = models.CharField(max_length=60, blank=True, help_text='Investee company country')
     currency = models.CharField(max_length=3, default='USD')
     acquired = models.DateField()
     status = models.CharField(max_length=12, choices=STATUSES, default=UNREALISED)
@@ -465,6 +466,18 @@ class SideLetter(models.Model):
                              help_text='List of {"kind": fee|mfn|excuse|reporting|lpac|transfer|other, "text": ...}')
     affects_calculations = models.BooleanField(default=False,
                                                help_text='Fee discount, excuse right etc. — needs configuration')
+    # Terms the engine applies — only once the signed copy is received (received=True)
+    fee_discount = models.DecimalField(max_digits=5, decimal_places=4, default=Decimal('0'),
+                                       help_text='Management Fee discount, e.g. 0.5 = 50%')
+    fee_discount_until = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True,
+                                             help_text='Discount applies while aggregate LP Commitments are below this')
+    investment_calls_from = models.DecimalField(
+        max_digits=18, decimal_places=2, null=True, blank=True,
+        help_text='No drawdowns for Investments until aggregate LP Commitments reach this')
+    investment_calls_exempt = models.CharField(
+        max_length=60, blank=True, help_text='Investee country exempt from that restriction, e.g. Uzbekistan')
+    excuse_right = models.BooleanField(default=False, help_text='May be excused from Restricted Investments')
+    mfn = models.BooleanField(default=False, help_text='Most-favoured-nation election')
 
     class Meta:
         ordering = ['partner', 'dated']

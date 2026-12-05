@@ -98,6 +98,15 @@
     <p>{% if sl.dated %}{{ sl.dated|date:"d.m.Y" }}{% endif %} {% if sl.received %}<span class="tag ok">{% t "received" %}</span>{% else %}<span class="tag bad">{% t "not received by the administrator" %}</span>{% endif %}{% if sl.affects_calculations %} <span class="tag warn">{% t "changes calculations" %}</span>{% endif %}</p>
     {% if sl.terms %}<ul>{% for term in sl.terms %}<li><span class="tag">{{ term.kind }}</span> {{ term.text }}</li>{% endfor %}</ul>{% endif %}
   {% empty %}<p class="note">{% t "None" %}</p>{% endfor %}
+  {% if effects %}<h2>{% t "What the side letters do today" %}</h2>
+  <table>
+    {% for e in effects %}<tr><td><span class="tag {{ e.level }}">{% if e.kind == 'fee_discount' %}{% if e.active %}{% t "applied" %}{% else %}{% t "not applied" %}{% endif %}{% elif e.kind == 'calls' %}{% if e.active %}{% t "blocked" %}{% else %}{% t "allowed" %}{% endif %}{% elif e.kind %}{% t "in force" %}{% else %}{% t "not applied" %}{% endif %}</span></td>
+      <td>{% if e.kind == 'fee_discount' %}{% t "Management Fee discount" %} {{ e.pct|floatformat:0 }}% {% t "while aggregate Commitments are below" %} {{ e.threshold|money:0 }} ({% t "now" %} {{ e.total|money:0 }})
+        {% elif e.kind == 'calls' %}{% t "Drawdowns for Investments only once aggregate Commitments reach" %} {{ e.threshold|money:0 }} ({% t "now" %} {{ e.total|money:0 }}){% if e.exempt %}; {% t "exempt" %}: {{ e.exempt }}{% endif %}
+        {% elif e.kind == 'excuse' %}{% t "Right to be excused from Restricted Investments" %}
+        {% elif e.kind == 'mfn' %}{% t "Most-favoured-nation election" %}
+        {% else %}{% t e.text %}{% endif %}</td></tr>{% endfor %}
+  </table>{% endif %}
   <h2>{% t "Persons (UBO, directors, signatories)" %}</h2>
   <p class="note">{% t "Personal data is kept in a separate table and never written to logs" %}</p>
   <table>

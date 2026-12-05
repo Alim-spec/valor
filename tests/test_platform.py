@@ -344,3 +344,45 @@ def test_establishment_fee_billed_once_after_initial_closing(demo):
     from funds.services import establishment_due
     assert not establishment_due(demo, date(2027, 1, 1))     # already billed on VAL-2024-001
     assert not establishment_due(demo, demo.initial_closing - timedelta(days=1))
+
+
+def test_side_letter_fee_discount_applies_only_below_threshold_and_when_received(demo):
+    """Executed EPFIL / UzDIF side letters: 50% Management Fee discount until aggregate Commitments
+    reach USD 100m. Demo aggregate is 150m, so we raise the threshold to see it bite."""
+    from datetime import date
+
+    from funds.models import Partner
+    from funds.services import fee_schedule
+    lp01 = Partner.objects.get(code='LP01')
+    sl = lp01.side_letters.get()
+
+    def q1_2026(code):
+        return next(r for r in fee_schedule(demo, date(2026, 3, 31))
+                    if r['partner'].code == code and r['quarter'] == date(2026, 1, 1))
+
+    assert q1_2026('LP01')['discount'] == 0 and q1_2026('LP01')['gross'] == D('250000.00')
+    sl.fee_discount_until = D('200000000')
+    sl.save()
+    r = q1_2026('LP01')
+    assert r['discount'] == D('125000.00') and r['gross'] == D('125000.00')
+    assert q1_2026('LP02')['discount'] == 0               # LP02's letter has no discount
+    sl.received = False
+    sl.save()
+    assert q1_2026('LP01')['discount'] == 0               # not applied until the signed copy is held
+
+
+def test_side_letter_blocks_investment_calls_except_exempt_country(demo):
+    from funds.models import Investment, Partner
+    from funds.services import investment_call_check, side_letter_effects
+    lp04 = Partner.objects.get(code='LP04')
+    kz = Investment.objects.get(code='INV1')
+    uz = Investment(fund=demo, code='UZ1', name='Tashkent demo', country='Uzbekistan', acquired=kz.acquired)
+    assert investment_call_check(lp04, kz)[0]             # 150m reached
+    sl = lp04.side_letters.get()
+    sl.investment_calls_from = D('200000000')
+    sl.save()
+    ok, why = investment_call_check(lp04, kz)
+    assert not ok and 'Uzbekistan' in why
+    assert investment_call_check(lp04, uz)[0]
+    kinds = {e.get('kind'): e for e in side_letter_effects(lp04, kz.acquired.replace(year=2026, month=12))}
+    assert kinds['calls']['active'] and not kinds['fee_discount']['active']

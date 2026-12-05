@@ -155,6 +155,68 @@ def payment_holds(partner: Partner) -> list[str]:
     return reasons
 
 
+# ---------- Side letters (terms the engine applies) ----------
+
+def side_letters_in_force(partner: Partner):
+    """Only side letters whose signed copy the administrator holds change calculations."""
+    return [sl for sl in partner.side_letters.all() if sl.received]
+
+
+def aggregate_commitments(fund: Fund, as_of: date | None = None) -> Decimal:
+    """Aggregate effective LP Commitments — the side-letter thresholds test this figure."""
+    lps = {p.pk for p in fund.partners.all() if p.kind in WATERFALL_KINDS}
+    return sum((v for pk, v in commitments(fund, as_of).items() if pk in lps), ZERO)
+
+
+def side_letter_fee_discount(partner: Partner, total_commitments: Decimal) -> Decimal:
+    """Management Fee discount while aggregate Commitments are below the side-letter threshold
+    (e.g. 50% until USD 100m). The highest applicable discount wins."""
+    best = ZERO
+    for sl in side_letters_in_force(partner):
+        if sl.fee_discount and (sl.fee_discount_until is None or total_commitments < sl.fee_discount_until):
+            best = max(best, D(sl.fee_discount))
+    return best
+
+
+def investment_call_check(partner: Partner, investment=None, as_of: date | None = None) -> tuple[bool, str]:
+    """May the GP issue this LP a Drawdown Notice for an Investment? Side letters may forbid it until
+    aggregate Commitments reach a threshold, except for investees in an exempt country."""
+    total = aggregate_commitments(partner.fund, as_of)
+    for sl in side_letters_in_force(partner):
+        if sl.investment_calls_from and total < sl.investment_calls_from:
+            exempt = sl.investment_calls_exempt
+            if investment is not None and exempt and investment.country.lower() == exempt.lower():
+                continue
+            why = f'below {sl.investment_calls_from:,.0f}'.replace(',', ' ')
+            return False, why + (f' (except {exempt})' if exempt else '')
+    return True, ''
+
+
+def side_letter_effects(partner: Partner, as_of: date) -> list[dict]:
+    """What each side letter does to this LP today, for the investor card."""
+    total = aggregate_commitments(partner.fund, as_of)
+    out = []
+    for sl in partner.side_letters.all():
+        if not sl.received:
+            if sl.fee_discount or sl.investment_calls_from or sl.excuse_right or sl.mfn:
+                out.append({'level': 'bad', 'text': 'Signed copy not received: terms are not applied'})
+            continue
+        if sl.fee_discount:
+            active = sl.fee_discount_until is None or total < sl.fee_discount_until
+            out.append({'level': 'warn' if active else 'ok', 'kind': 'fee_discount', 'active': active,
+                        'pct': sl.fee_discount * 100, 'threshold': sl.fee_discount_until, 'total': total})
+        if sl.investment_calls_from:
+            blocked = total < sl.investment_calls_from
+            out.append({'level': 'warn' if blocked else 'ok', 'kind': 'calls', 'active': blocked,
+                        'threshold': sl.investment_calls_from, 'total': total,
+                        'exempt': sl.investment_calls_exempt})
+        if sl.excuse_right:
+            out.append({'level': 'ok', 'kind': 'excuse'})
+        if sl.mfn:
+            out.append({'level': 'ok', 'kind': 'mfn'})
+    return out
+
+
 def tax_warnings(partner: Partner, on: date) -> list[str]:
     """Missing or expired tax forms expose the LP to withholding allocated to it (cl. 15.4)."""
     out = []
@@ -492,6 +554,7 @@ def fee_schedule(fund: Fund, upto: date, fee_income: dict | None = None) -> list
             carried[pk] += amt
     for q_start, q_end in quarters_between(fund.initial_closing, upto):
         comm = commitments(fund, q_end)
+        total_at_start = aggregate_commitments(fund, max(q_start, fund.initial_closing))
         shares = allocate(D(fee_income.get(q_start, 0)), {p.pk: comm.get(p.pk, ZERO) for p in lps})
         for p in lps:
             c = comm.get(p.pk, ZERO)
@@ -508,10 +571,12 @@ def fee_schedule(fund: Fund, upto: date, fee_income: dict | None = None) -> list
             else:
                 gross, basis = quarter_fee(terms, q_start, q_end, fund.initial_closing, c, net_cost,
                                            from_date=max(fund.initial_closing, admitted))
+            discount = rnd(gross * side_letter_fee_discount(p, total_at_start)) if gross else ZERO
+            gross -= discount
             off = apply_offset(terms, gross, shares.get(p.pk, ZERO), carried[p.pk])
             carried[p.pk] = off.carried_forward
             rows.append({'quarter': q_start, 'quarter_end': q_end, 'partner': p, 'basis': basis,
-                         'gross': gross, 'offset': off.offset_used, 'net': off.net_fee,
+                         'gross': gross, 'discount': discount, 'offset': off.offset_used, 'net': off.net_fee,
                          'carried_forward': off.carried_forward, 'fee_income_share': shares.get(p.pk, ZERO)})
     return rows
 

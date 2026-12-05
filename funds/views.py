@@ -97,6 +97,7 @@ def partner(request, pk):
         'commitments': p.commitments.all(), 'banks': p.bank_accounts.all(), 'contacts': p.contacts.all(),
         'checklist': checklist, 'kyc_done': sum(1 for c in checklist if c['doc']),
         'side_letters': p.side_letters.all(), 'persons': p.persons.all(),
+        'effects': services.side_letter_effects(p, as_of),
         'holds': services.payment_holds(p) if p.kind in services.WATERFALL_KINDS else [],
         'tax_warnings': services.tax_warnings(p, as_of) if p.kind in services.WATERFALL_KINDS else [],
         'can_edit': in_group(request.user, ADMINISTRATOR),
