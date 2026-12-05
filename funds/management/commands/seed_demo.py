@@ -2,7 +2,7 @@
 
 3 LPs x USD 50m: LP01 and LP02 at the Initial Closing (01.11.2024), LP03 at a Subsequent
 Closing a year later with equalisation computed by the engine; USD 120m contributed by the
-second anniversary (01.11.2026). USD only.
+second anniversary (01.11.2026). USD, one investment in KZT (INV3) to show FX-01.
 
 Users get the password from DEMO_PASSWORD (never printed, never stored in git).
 Run:  python manage.py seed_demo            (only if the database is empty)
