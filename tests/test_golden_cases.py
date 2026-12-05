@@ -174,3 +174,30 @@ def test_gc_sla_01_clock_start_and_deemed_approval(cal, draft_due):
     assert t.approval_kind == 'deemed'
     assert t.approved == cal.add(date(2026, 4, 28), 5)
     assert t.final_nav_due == cal.add(t.approved, 3)
+
+
+def test_gc_pr_01_additional_lp_pref_equals_original():
+    """Valor review F2: LPA cl. 8.1(a) — an Additional LP is deemed admitted at the Initial Closing."""
+    from funds.golden import pr01
+    expected, computed = pr01()
+    assert computed.replace(' ', ' ') == expected
+
+
+def test_admin_tier_boundary_20m_is_second_tier():
+    """Valor answer 05.12.2026: exactly USD 20 000 000 falls in the 119 000 tier."""
+    from engine.admin_fees import admin_fee_tier
+    assert admin_fee_tier(FAA_SCHEDULE, D('19999999.99')).annual == D('99000.00')
+    assert admin_fee_tier(FAA_SCHEDULE, D('20000000')).annual == D('119000.00')
+    assert admin_fee_tier(FAA_SCHEDULE, D('50000000')).annual == D('149000.00')
+    assert admin_fee_tier(FAA_SCHEDULE, D('100000000')).annual == D('199000.00')
+
+
+def test_short_first_financial_year_accrues_daily():
+    """LPA cl. 9.3(c)(iii): first Financial Year from the Initial Closing is charged by days / 365."""
+    ic = date(2026, 1, 15)
+    q1 = quarterly_instalment(T, D(10000000), date(2026, 1, 1), date(2026, 3, 31), from_date=ic, initial_closing=ic)
+    q2 = quarterly_instalment(T, D(10000000), date(2026, 4, 1), date(2026, 6, 30), from_date=ic, initial_closing=ic)
+    q_next = quarterly_instalment(T, D(10000000), date(2027, 1, 1), date(2027, 3, 31), from_date=ic, initial_closing=ic)
+    assert q1 == D('41643.84')      # 76 days
+    assert q2 == D('49863.01')      # 91 days
+    assert q_next == D('50000.00')  # full Financial Year: annual / 4

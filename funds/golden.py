@@ -8,7 +8,8 @@ from datetime import date
 from engine.admin_fees import FAA_SCHEDULE, cpi_escalate, days_overdue, late_interest, quarterly_invoice
 from engine.config import VCPEF_TERMS as T
 from engine.equalisation import Drawdown, equalise
-from engine.fees import annual_fee, apply_offset, fee_basis, quarterly_instalment
+from engine.fees import admission_quarter_fee, annual_fee, apply_offset, fee_basis, quarterly_instalment
+from engine.irr import preferred_return_outstanding
 from engine.fx import translate_investment, usd_acquisition_cost
 from engine.money import D, fmt
 from engine.sla import FAA_SLA, BusinessCalendar, assess_nav_error, quarter_timeline
@@ -96,6 +97,30 @@ def eql01():
             f'{fmt(s.interest["A"])}; fee equalisation {fmt(s.fee_equalisation)} + interest')
 
 
+def pr01_flows():
+    """Original LP A and Additional LP B (admitted 01.05.2026) with deemed cashflows (LPA cl. 8.1(a))."""
+    ic, adm, c = date(2026, 1, 1), date(2026, 5, 1), D(10000000)
+    s = equalise(T, commitments={'A': c}, drawdowns=[Drawdown(date(2026, 2, 15), {'A': D(2000000)})],
+                 new_lp='B', new_commitment=c, admission_date=adm, initial_closing=ic)
+    q1 = quarterly_instalment(T, c, date(2026, 1, 1), date(2026, 3, 31), initial_closing=ic)
+    q2 = quarterly_instalment(T, c, date(2026, 4, 1), date(2026, 6, 30), initial_closing=ic)
+    april = s.fee_equalisation - q1
+    own_q2 = admission_quarter_fee(T, c, date(2026, 4, 1), date(2026, 6, 30), ic, adm)
+    a = [(date(2026, 1, 1), q1), (date(2026, 2, 15), D(2000000) - s.catch_up), (date(2026, 4, 1), q2)]
+    b = [(date(2026, 1, 1), q1), (date(2026, 2, 15), s.drawn_after['B']), (date(2026, 4, 1), april),
+         (date(2026, 4, 1), own_q2)]
+    return a, b
+
+
+def pr01():
+    a, b = pr01_flows()
+    on = date(2026, 12, 31)
+    pa = preferred_return_outstanding(a, [], sum((x for _, x in a), D(0)), on)
+    pb = preferred_return_outstanding(b, [], sum((x for _, x in b), D(0)), on)
+    return ('A pref 76 909,59; B pref 76 909,59; difference 0,00',
+            f'A pref {fmt(pa)}; B pref {fmt(pb)}; difference {fmt(pb - pa)}')
+
+
 def adm01():
     inv = quarterly_invoice(FAA_SCHEDULE, approved_nav=D(60000000), notices=40)
     lines = {line.code: line.amount for line in inv.lines}
@@ -143,6 +168,7 @@ CASES = [
     ('GC-FEE-02', 'Fee Income offset, not below zero', fee02),
     ('GC-FX-01', 'KZT investment, frozen USD cost', fx01),
     ('GC-EQL-01', 'Subsequent closing, three legs', eql01),
+    ('GC-PR-01', 'Additional LP pref equals original LP (cl. 8.1(a))', pr01),
     ('GC-ADM-01', 'FAA Annex B tier and capital-activity fees', adm01),
     ('GC-ADM-02', 'CPI cap and late interest', adm02),
     ('GC-NAV-01', 'Material NAV error 0,18%', nav01),

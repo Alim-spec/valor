@@ -95,7 +95,8 @@ def equalise(terms: FundTerms, *, commitments: dict, drawdowns: list[Drawdown], 
     for q_start, q_end in quarters_between(initial_closing, admission_date):
         # fee the Additional LP would have paid from the Initial Closing up to its admission
         inst = quarterly_instalment(terms, new_commitment, q_start, q_end,
-                                    from_date=initial_closing, to_date=admission_date)
+                                    from_date=initial_closing, to_date=admission_date,
+                                    initial_closing=initial_closing)
         if not inst:
             continue
         due = max(q_start, initial_closing)

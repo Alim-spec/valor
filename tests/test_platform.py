@@ -1,6 +1,6 @@
 """Platform controls (TST-03): maker-checker, append-only ledger and audit, access, pages, waterfall wiring."""
 
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from django.core.management import call_command
@@ -316,3 +316,31 @@ def test_admin_edits_are_logged_without_values(client, users, demo):
     assert 'SECRET999' not in str(ev.after) + str(ev.before) + ev.reason
     client.force_login(users['checker'])                    # Approver cannot open personal data
     assert client.get(url).status_code == 403
+
+
+def test_additional_lp_pref_and_fee_match_original_lps(demo):
+    """Valor review F2 / LPA cl. 8.1(a), 9.3(c)(ii): LP03 (admitted 01.11.2025) is deemed admitted at the
+    Initial Closing — same Preferred Return and the same total fee as LP01 for the admission quarter."""
+    from datetime import date
+
+    from funds.models import Contribution, Distribution, Partner
+    d1 = Distribution.objects.order_by('id').first()
+    prefs = {v['code']: D(v['pref_accrued']) for v in d1.result['partners'].values()}
+    assert abs(prefs['LP03'] - prefs['LP01']) <= D('0.05'), prefs
+
+    def q4_2025(code):
+        p = Partner.objects.get(code=code)
+        own = sum(c.amount_usd for c in p.contributions.filter(purpose=Contribution.FEE,
+                  funded_date__range=(date(2025, 10, 1), date(2025, 12, 31)), equalisation=False))
+        eq = sum(c.amount_usd for c in p.contributions.filter(purpose=Contribution.FEE, equalisation=True,
+                 deemed_date__range=(date(2025, 10, 1), date(2025, 12, 31))))
+        return own + eq
+    assert q4_2025('LP03') == q4_2025('LP01') == D('250000.00')
+
+
+def test_establishment_fee_billed_once_after_initial_closing(demo):
+    from datetime import date
+
+    from funds.services import establishment_due
+    assert not establishment_due(demo, date(2027, 1, 1))     # already billed on VAL-2024-001
+    assert not establishment_due(demo, demo.initial_closing - timedelta(days=1))

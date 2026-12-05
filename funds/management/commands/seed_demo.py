@@ -19,7 +19,7 @@ from django.db import transaction
 
 from engine.config import VCPEF_TERMS as T
 from engine.equalisation import Drawdown, equalise
-from engine.fees import quarterly_instalment, quarters_between
+from engine.fees import admission_quarter_fee, quarterly_instalment, quarters_between
 from engine.money import ZERO, D, allocate, rnd
 
 from funds import services
@@ -126,7 +126,11 @@ class Command(BaseCommand):
             per = {}
             for code, (p, adm) in lps.items():
                 if adm <= q_end:
-                    amt = quarterly_instalment(T, COMMITMENT, q_start, q_end, from_date=max(INITIAL_CLOSING, adm))
+                    if adm > max(q_start, INITIAL_CLOSING):
+                        amt = admission_quarter_fee(T, COMMITMENT, q_start, q_end, INITIAL_CLOSING, adm)
+                    else:
+                        amt = quarterly_instalment(T, COMMITMENT, q_start, q_end, from_date=max(INITIAL_CLOSING, adm),
+                                                   initial_closing=INITIAL_CLOSING)
                     if amt:
                         per[code] = amt
             # an LP admitted mid-quarter funds its stub with the admission, not before
@@ -152,7 +156,8 @@ class Command(BaseCommand):
         lp03, adm = lps['LP03']
         fee_eq_rows = []
         for q_start, q_end in quarters_between(INITIAL_CLOSING, adm):
-            amt = quarterly_instalment(T, COMMITMENT, q_start, q_end, from_date=INITIAL_CLOSING, to_date=adm)
+            amt = quarterly_instalment(T, COMMITMENT, q_start, q_end, from_date=INITIAL_CLOSING, to_date=adm,
+                                       initial_closing=INITIAL_CLOSING)
             if amt:
                 fee_eq_rows.append((max(q_start, INITIAL_CLOSING), amt))
         fee_eq = sum((a for _, a in fee_eq_rows), ZERO)

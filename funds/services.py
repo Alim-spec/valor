@@ -15,7 +15,8 @@ from engine import ENGINE_VERSION
 from engine.admin_fees import FAA_SCHEDULE, days_overdue, late_interest, quarterly_invoice
 from engine.sla import BusinessCalendar, kz_calendar_holidays
 from engine.equalisation import Drawdown, equalise
-from engine.fees import add_years, apply_offset, quarter_bounds, quarter_fee, quarters_between
+from engine.fees import (add_years, admission_quarter_fee, apply_offset, fee_basis, quarter_bounds, quarter_fee,
+                         quarters_between)
 from engine.fx import AcquisitionCost, translate_investment, usd_acquisition_cost
 from engine.irr import preferred_return_outstanding, xirr
 from engine.money import ZERO, D, allocate, rnd
@@ -206,11 +207,20 @@ def pref_accrued(partner: Partner, state: LPState, as_of: date, *, investment_id
     terms = terms or partner.fund.terms
     statuses = statuses or {}
     flows = []
+    admitted = admission_date(partner)
+    additional = admitted is not None and admitted > partner.fund.initial_closing
+    adm_q = quarter_bounds(admitted) if additional else None
     for c in partner.contributions.filter(funded_date__isnull=False, funded_date__lte=as_of, recallable=False):
         if (investment_id is not None and c.purpose == Contribution.INVESTMENT and c.investment_id
                 and c.investment_id != investment_id and statuses.get(c.investment_id) not in RESOLVED):
             continue    # capital in another unresolved Investment: not in this hurdle
-        flows.append((c.effective_date, c.amount_usd))
+        on = c.effective_date
+        if (additional and c.purpose == Contribution.FEE and not c.equalisation
+                and adm_q[0] <= c.funded_date <= adm_q[1]):
+            # cl. 8.1(a) proviso: deemed contributed as if admitted at the Initial Closing, so its
+            # own instalment for the admission quarter counts from that quarter's payment date
+            on = max(adm_q[0], partner.fund.initial_closing)
+        flows.append((on, c.amount_usd))
     in_hurdle = sum((a for _, a in flows), ZERO)
     if investment_id is not None:
         in_hurdle = roc_hurdle(terms, state, investment_id, statuses)[0]
@@ -491,8 +501,13 @@ def fee_schedule(fund: Fund, upto: date, fee_income: dict | None = None) -> list
             net_cost = _net_invested_cost(p, q_start - timedelta(days=1))
             # Fee before an Additional LP's admission is collected as fee equalisation (EQL-02);
             # from admission it pays the regular instalments.
-            gross, basis = quarter_fee(terms, q_start, q_end, fund.initial_closing, c, net_cost,
-                                       from_date=max(fund.initial_closing, admitted))
+            if admitted > max(q_start, fund.initial_closing) and admitted <= q_end:
+                # admission quarter: the full quarter less the part collected as fee equalisation
+                gross = admission_quarter_fee(terms, c, q_start, q_end, fund.initial_closing, admitted)
+                basis = fee_basis(terms, q_start, fund.initial_closing, c, net_cost)
+            else:
+                gross, basis = quarter_fee(terms, q_start, q_end, fund.initial_closing, c, net_cost,
+                                           from_date=max(fund.initial_closing, admitted))
             off = apply_offset(terms, gross, shares.get(p.pk, ZERO), carried[p.pk])
             carried[p.pk] = off.carried_forward
             rows.append({'quarter': q_start, 'quarter_end': q_end, 'partner': p, 'basis': basis,
@@ -608,6 +623,14 @@ def next_cpi_anniversary(fund: Fund, as_of: date) -> dict:
     return {'anniversary': ann, 'notice_by': ann - timedelta(days=30), 'indexation': idx}
 
 
+def establishment_due(fund: Fund, period_start: date) -> bool:
+    """One-time establishment fee (FAA Annex B 2.1): billed once, on the first invoice for a period
+    from the Initial Closing — in practice paid after the Initial Closing (Valor, 05.12.2026)."""
+    if not fund.initial_closing or period_start < fund.initial_closing:
+        return False
+    return not any(line.get('code') == 'ESTAB' for inv in fund.admin_invoices.all() for line in inv.lines)
+
+
 def next_admin_invoice(fund: Fund, as_of: date) -> dict:
     """Draft of the next quarterly invoice: admin fee for the next period in advance on the last
     approved NAV; activity lines for the period just ended, in arrears."""
@@ -622,7 +645,8 @@ def next_admin_invoice(fund: Fund, as_of: date) -> dict:
     notices = notices_in_period(fund, arrears_start, arrears_end) if arrears_start else 0
     onboard = onboardings_in_period(fund, arrears_start, arrears_end) if arrears_start else 0
     draft = quarterly_invoice(FAA_SCHEDULE, approved_nav=nav, notices=notices, onboardings=onboard,
-                              include_establishment=last is None, period_start=start, period_end=end,
+                              include_establishment=establishment_due(fund, start),
+                              period_start=start, period_end=end,
                               cpi_changes=cpi_changes_for(fund, start))
     return {'draft': draft, 'start': start, 'end': end, 'arrears_start': arrears_start,
             'arrears_end': arrears_end, 'nav': nav, 'nav_quarter': q}

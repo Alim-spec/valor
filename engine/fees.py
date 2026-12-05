@@ -1,8 +1,9 @@
 """Management fee and Fee Income offset (FEE-01..03, LPA cl. 9.3-9.4).
 
-Convention: an instalment for a full quarter is annual / 4. A quarter with fewer chargeable
-days (stub, admission mid-quarter, Suspension Period) is pro-rated by chargeable days / days
-in the quarter. Daily accrual for the ledger is annual x days / 365 (actual/365).
+Convention (LPA cl. 9.3(c)(iii), the fee "deemed to accrue on a daily basis"): a full quarter of a
+full Financial Year is annual / 4. Any other period — a quarter of the short first Financial Year,
+or a quarter with fewer chargeable days (admission mid-quarter, Suspension Period) — is
+annual x chargeable days / 365. The LPA prevails over the specification here (Valor, 05.12.2026).
 """
 
 from dataclasses import dataclass
@@ -75,17 +76,36 @@ def chargeable_days(q_start: date, q_end: date, from_date: date | None = None,
     return days
 
 
+def in_short_first_year(q_start: date, initial_closing: date | None) -> bool:
+    """First Financial Year runs from the Initial Closing to 31 December (LPA cl. 1.1)."""
+    return (initial_closing is not None and q_start.year == initial_closing.year
+            and initial_closing != date(initial_closing.year, 1, 1))
+
+
 def quarterly_instalment(terms: FundTerms, basis: Decimal, q_start: date, q_end: date,
                          from_date: date | None = None,
                          suspensions: list[tuple[date, date]] = (),
-                         to_date: date | None = None) -> Decimal:
-    """Fee payable quarterly in advance for one quarter (FEE-02)."""
+                         to_date: date | None = None, *, initial_closing: date | None = None) -> Decimal:
+    """Fee payable quarterly in advance for one quarter (FEE-02, cl. 9.3(b)-(c))."""
     annual = D(basis) * terms.mgmt_fee_rate
     q_days = (q_end - q_start).days + 1
     days = chargeable_days(q_start, q_end, from_date, suspensions, to_date)
-    if days == q_days:
+    if days == q_days and not in_short_first_year(q_start, initial_closing):
         return rnd(annual / 4, terms.rounding_scale)
-    return rnd(annual / 4 * D(days) / D(q_days), terms.rounding_scale)
+    return rnd(annual * D(days) / D(terms.day_count), terms.rounding_scale)
+
+
+def admission_quarter_fee(terms: FundTerms, basis: Decimal, q_start: date, q_end: date,
+                          initial_closing: date, admission: date) -> Decimal:
+    """An Additional LP's own instalment for the quarter of its admission. Its fee runs from the
+    Initial Closing (cl. 9.3(c)(ii)); the days before admission are collected as fee equalisation
+    (daily), so the instalment is the quarter's full amount less that equalised part. Its total for
+    the quarter then equals an original LP's, which keeps the Preferred Return identical (cl. 8.1(a))."""
+    full = quarterly_instalment(terms, basis, q_start, q_end, from_date=initial_closing,
+                                initial_closing=initial_closing)
+    before = quarterly_instalment(terms, basis, q_start, q_end, from_date=initial_closing, to_date=admission,
+                                  initial_closing=initial_closing)
+    return full - before
 
 
 def quarter_fee(terms: FundTerms, q_start: date, q_end: date, initial_closing: date,
@@ -97,14 +117,17 @@ def quarter_fee(terms: FundTerms, q_start: date, q_end: date, initial_closing: d
     switch = add_years(initial_closing, terms.fee_basis_switch_years)
     if switch <= q_start:
         b = FeeBasis(D(net_invested_cost), 'net_invested_cost', switch)
-        return quarterly_instalment(terms, b.amount, q_start, q_end, from_date, suspensions, to_date), b
+        return quarterly_instalment(terms, b.amount, q_start, q_end, from_date, suspensions, to_date,
+                                    initial_closing=initial_closing), b
     if switch > q_end:
         b = FeeBasis(D(commitment), 'commitment', switch)
-        return quarterly_instalment(terms, b.amount, q_start, q_end, from_date, suspensions, to_date), b
+        return quarterly_instalment(terms, b.amount, q_start, q_end, from_date, suspensions, to_date,
+                                    initial_closing=initial_closing), b
     before = quarterly_instalment(terms, commitment, q_start, q_end, from_date, suspensions,
-                                  min(to_date, switch) if to_date else switch)
+                                  min(to_date, switch) if to_date else switch, initial_closing=initial_closing)
     after = quarterly_instalment(terms, net_invested_cost, q_start, q_end,
-                                 max(from_date, switch) if from_date else switch, suspensions, to_date)
+                                 max(from_date, switch) if from_date else switch, suspensions, to_date,
+                                 initial_closing=initial_closing)
     return before + after, FeeBasis(D(net_invested_cost), 'switch', switch)
 
 

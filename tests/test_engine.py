@@ -75,7 +75,7 @@ def test_stub_quarter_and_suspension():
     susp = quarterly_instalment(T, D('10000000'), date(2026, 4, 1), date(2026, 6, 30),
                                 suspensions=[(date(2026, 4, 1), date(2026, 6, 30))])
     assert full == D('50000.00')
-    assert stub == D('25274.73')    # 46 of 91 days
+    assert stub == D('25205.48')    # 46 days x 200 000 / 365 (LPA cl. 9.3(c)(iii))
     assert susp == D('0.00')
 
 
@@ -154,8 +154,8 @@ def test_fee_quarter_containing_5th_anniversary_is_split_by_day():
     from engine.fees import quarter_fee
     fee, basis = quarter_fee(T, date(2031, 1, 1), date(2031, 3, 31), date(2026, 2, 15),
                              D('10000000'), D('6000000'))
-    # 45 days at 200 000 p.a. (50 000 per quarter) + 45 days at 120 000 p.a. (30 000 per quarter), of 90
-    assert fee == D('25000.00') + D('15000.00')
+    # split quarter accrues daily (cl. 9.3(c)(iii)): 45 days at 200 000 p.a. + 45 days at 120 000 p.a., /365
+    assert fee == D('24657.53') + D('14794.52')
     assert basis.kind == 'switch' and basis.switch_date == date(2031, 2, 15)
     fee, basis = quarter_fee(T, date(2031, 4, 1), date(2031, 6, 30), date(2026, 2, 15),
                              D('10000000'), D('6000000'))
