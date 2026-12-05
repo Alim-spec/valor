@@ -155,7 +155,8 @@ def test_vcpef_demo_shape(demo):
     assert all(p.commitments.get().amount == D('50000000') for p in lps)
     contributed = Contribution.objects.filter(partner__fund=demo, funded_date__lte=date(2026, 11, 1))
     assert sum(c.amount_usd for c in contributed) == D('120000000')
-    assert set(Contribution.objects.values_list('currency', flat=True)) == {'USD'}
+    # USD, plus one tenge investment (INV3) at Valor's request (review F5)
+    assert set(Contribution.objects.values_list('currency', flat=True)) == {'USD', 'KZT'}
 
 
 def test_late_lp_is_equalised_as_if_admitted_at_initial_closing(demo):
@@ -386,3 +387,34 @@ def test_side_letter_blocks_investment_calls_except_exempt_country(demo):
     assert investment_call_check(lp04, uz)[0]
     kinds = {e.get('kind'): e for e in side_letter_effects(lp04, kz.acquired.replace(year=2026, month=12))}
     assert kinds['calls']['active'] and not kinds['fee_discount']['active']
+
+
+def test_invoice_tier_uses_nav_approved_by_issue_date(demo):
+    """Valor review F1: VAL-2026-004 is issued 01.10.2026, before the Q3 NAV (79,85m) is approved on
+    06.11.2026, so FAA Annex B 1.2 puts it on the Q2 NAV (112,6m, approved 30.07.2026): 199 000 tier."""
+    from datetime import date
+
+    from funds.models import AdminInvoice
+    from funds.services import approved_nav_on, next_admin_invoice
+    inv = AdminInvoice.objects.get(number='VAL-2026-004')
+    q = approved_nav_on(demo, inv.issued)
+    assert q.quarter_end == date(2026, 6, 30) and inv.approved_nav == q.nav == D('112600000')
+    assert 'AUM tier 100m – 500m' in inv.lines[0]['description']
+    nxt = next_admin_invoice(demo, date(2026, 12, 5))
+    assert nxt['nav_quarter'].quarter_end == date(2026, 9, 30) and nxt['draft'].tier.label == '50m – 100m'
+
+
+def test_register_shows_commitment_and_paid_in(client, users):
+    client.force_login(users['operator'])
+    html = client.get(reverse('register')).content.decode()
+    assert '50 000 000' in html or '50 000 000' in html
+
+
+def test_kzt_investment_cost_frozen_fair_value_at_closing_rate(demo):
+    """Valor review F5 / FX-01: INV3 in tenge — USD cost at the dealt rate 480, fair value at 520."""
+    from funds.models import Investment
+    from funds.services import investment_cost, investment_fair_value_usd
+    inv = Investment.objects.get(code='INV3')
+    cost = investment_cost(inv)
+    assert inv.currency == 'KZT' and cost.usd == D('35000000.00') and cost.weighted_rate == D('480')
+    assert investment_fair_value_usd(inv) == D('41000000.00')

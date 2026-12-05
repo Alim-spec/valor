@@ -45,6 +45,10 @@ LPS = [
      SUBSEQUENT_CLOSING),
 ]
 
+KZT_INVESTMENTS = {'INV3'}          # Valor review F5: one tenge investment to show FX on real records
+KZT_DEALT_RATE = D('480')           # KZT per USD at the Drawdown Notice (LPA cl. 9.3(c)(i))
+KZT_CLOSING_RATE = D('520')         # KZT per USD at the latest quarter-end
+
 INVESTMENTS = [
     # code, name, sector, acquired, cost, fair value
     ('INV1', 'Steppe Logistics', 'Logistics', date(2025, 1, 15), '30000000', '30000000'),
@@ -108,11 +112,14 @@ class Command(BaseCommand):
 
         def drawdown(on, purpose, per_lp: dict, investment=None):
             dd_no[0] += 1
+            ccy = investment.currency if investment else 'USD'
+            rate = KZT_DEALT_RATE if ccy == 'KZT' else D(1)
             for code, amount in per_lp.items():
                 Contribution.objects.create(
                     partner=lps[code][0], drawdown_no=dd_no[0], notice_date=on - timedelta(days=10), due_date=on,
-                    funded_date=on, purpose=purpose, investment=investment, amount_local=amount,
-                    amount_usd=amount, fx_source='USD')
+                    funded_date=on, purpose=purpose, investment=investment, currency=ccy,
+                    amount_local=amount * rate, fx_rate=rate, amount_usd=amount,
+                    fx_source='USD' if ccy == 'USD' else 'Investment Exchange Rate at the Drawdown Notice (demo)')
             return dd_no[0]
 
         def pro_rata(on, total):
@@ -145,7 +152,12 @@ class Command(BaseCommand):
         # --- Investments
         investments = {}
         for code, name, sector, acquired, cost, fv in INVESTMENTS:
+            kzt = code in KZT_INVESTMENTS
+            if kzt:     # FX-01: cost frozen at the dealt rate; fair value translated at the closing rate
+                fv = D(fv) * KZT_CLOSING_RATE
             inv = Investment.objects.create(fund=fund, code=code, name=name, sector=sector,
+                                            currency='KZT' if kzt else 'USD',
+                                            closing_rate=KZT_CLOSING_RATE if kzt else D(1),
                                             holding_entity=f'VCPEF Holdco {code[-1]}', acquired=acquired,
                                             country='Kazakhstan',
                                             fair_value_local=D(fv))
@@ -187,10 +199,12 @@ class Command(BaseCommand):
             refunds = allocate(part, by_dd[n])
             common = dict(drawdown_no=n, notice_date=adm - timedelta(days=10), due_date=adm, funded_date=adm,
                           purpose=src.purpose, investment=src.investment, equalisation=True,
-                          deemed_date=src.funded_date, fx_source='USD')
-            Contribution.objects.create(partner=lp03, amount_local=part, amount_usd=part, **common)
+                          deemed_date=src.funded_date, fx_source=src.fx_source, currency=src.currency,
+                          fx_rate=src.fx_rate)
+            Contribution.objects.create(partner=lp03, amount_local=part * src.fx_rate, amount_usd=part, **common)
             for code, amt in refunds.items():
-                Contribution.objects.create(partner=lps[code][0], amount_local=-amt, amount_usd=-amt, **common)
+                Contribution.objects.create(partner=lps[code][0], amount_local=-amt * src.fx_rate, amount_usd=-amt,
+                                            **common)
         for due, amt in fee_eq_rows:
             Contribution.objects.create(partner=lp03, drawdown_no=dd_no[0] + 1, notice_date=adm - timedelta(days=10),
                                         due_date=adm, funded_date=adm, purpose=Contribution.FEE, amount_local=amt,
@@ -272,11 +286,13 @@ class Command(BaseCommand):
              date(2024, 11, 12)),
             ('VAL-2025-004', SUBSEQUENT_CLOSING, date(2025, 12, 31), SUBSEQUENT_CLOSING, '0', 0, 1, False,
              date(2025, 11, 14)),
-            ('VAL-2026-003', date(2026, 7, 1), date(2026, 9, 30), date(2026, 7, 1), '95200000', 3, 0, False,
+            ('VAL-2026-003', date(2026, 7, 1), date(2026, 9, 30), date(2026, 7, 1), None, 3, 0, False,
              date(2026, 8, 5)),
-            ('VAL-2026-004', date(2026, 10, 1), date(2026, 12, 31), date(2026, 10, 1), '112600000', 3, 0, False, None),
+            ('VAL-2026-004', date(2026, 10, 1), date(2026, 12, 31), date(2026, 10, 1), None, 3, 0, False, None),
         ]
         for number, ps, pe, issued, nav, notices, onboard, estab, paid in invoices:
+            if nav is None:     # FAA Annex B 1.2: the NAV most recently approved when the invoice is issued
+                nav = services.approved_nav_on(fund, issued).nav
             inv = services.draft_admin_invoice(fund, D(nav), notices, onboardings=onboard,
                                                include_establishment=estab, period_start=ps, period_end=pe)
             lines = [line for line in inv.lines if D(nav) or line.code != 'ADMIN']

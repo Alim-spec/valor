@@ -5,7 +5,8 @@
 <p class="sub">ADM-01..03 · FAA Annex B · USD · senior to distributions and carry · GP jointly and severally liable · 15-day terms, 1,5% per month compounded</p>
 
 <div class="card scroll">
-  <h2>{% t "Next invoice (draft)" %} · {{ next.start|date:"d.m.Y" }} – {{ next.end|date:"d.m.Y" }} · {% t "Approved NAV" %} {{ nav|money:0 }} {% if last %}({{ last.quarter_end|date:"d.m.Y" }}){% endif %}</h2>
+  <h2>{% t "Next invoice (draft)" %} · {{ next.start|date:"d.m.Y" }} – {{ next.end|date:"d.m.Y" }} · {% t "Approved NAV" %} {{ nav|money:0 }} {% if last %}({{ last.quarter_end|date:"d.m.Y" }}, {% t "approved by GP" %} {{ last.gp_approved|date:"d.m.Y" }}){% endif %}</h2>
+  <p class="note">{% t "FAA Annex B 1.2: the tier follows the NAV most recently approved when the invoice is issued. An invoice issued before the GP approves a quarter uses the previous quarter's NAV." %}</p>
   <p class="note">{% t "Administration fee in advance; notices and onboarding in arrears for" %} {% if next.arrears_start %}{{ next.arrears_start|date:"d.m.Y" }} – {{ next.arrears_end|date:"d.m.Y" }}{% else %}—{% endif %} · {% t "FAA Effective Date" %} {{ effective|date:"d.m.Y" }}</p>
   <table>
     <tr><th>Code</th><th>{% t "What" %}</th><th class="n">Qty</th><th class="n">Unit</th><th class="n">{% t "Total" %}</th></tr>
@@ -30,7 +31,8 @@
     {% for x in invoices %}
     <tr>
       <td><strong>{{ x.invoice.number }}</strong>
-        <div class="note">{% for l in x.invoice.lines %}{{ l.code }} {{ l.amount|money }}{% if not forloop.last %} · {% endif %}{% endfor %}</div></td>
+        <div class="note">{% for l in x.invoice.lines %}{{ l.code }} {{ l.amount|money }}{% if not forloop.last %} · {% endif %}{% endfor %}</div>
+        {% if x.nav_quarter %}<div class="note">{% t "AUM tier on NAV" %} {{ x.invoice.approved_nav|money:0 }} {% t "as at" %} {{ x.nav_quarter.quarter_end|date:"d.m.Y" }}, {% t "approved by GP" %} {{ x.nav_quarter.gp_approved|date:"d.m.Y" }}</div>{% endif %}</td>
       <td>{{ x.invoice.period_start|date:"d.m.Y" }} – {{ x.invoice.period_end|date:"d.m.Y" }}</td>
       <td>{{ x.invoice.issued|date:"d.m.Y" }}</td>
       <td class="n">{{ x.invoice.total|money }}</td>

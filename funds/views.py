@@ -81,8 +81,8 @@ def dashboard(request):
 
 def register(request):
     fund = fund_or_404()
-    accounts = {a.partner.pk: a for a in services.capital_accounts(fund, today())}
-    partners = fund.partners.prefetch_related('commitments')
+    accounts = {str(a.partner.pk): a for a in services.capital_accounts(fund, today())}   # |get looks up by str
+    partners = fund.partners.prefetch_related('commitments', 'side_letters')
     return render(request, 'funds/register.html', {'partners': partners, 'accounts': accounts})
 
 

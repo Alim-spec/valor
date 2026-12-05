@@ -20,7 +20,7 @@
     <td class="n">{% if a %}{{ a.share|pct:2 }}{% else %}—{% endif %}</td>
     <td class="n">{% if a %}{{ a.paid_in|money:0 }}{% else %}—{% endif %}</td>
     <td class="n">{% if a %}{{ a.unfunded|money:0 }}{% else %}—{% endif %}</td>
-    <td class="note">{{ p.side_letter }}</td>
+    <td class="note">{% for sl in p.side_letters.all %}{{ sl.reference }}{% if not sl.received %} <span class="tag bad">{% t "not received by the administrator" %}</span>{% elif sl.affects_calculations %} <span class="tag warn">{% t "changes calculations" %}</span>{% endif %}<br>{% empty %}{{ p.side_letter|default:"—" }}{% endfor %}</td>
   </tr>
   {% endwith %}{% endfor %}
 </table>

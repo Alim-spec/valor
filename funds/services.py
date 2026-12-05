@@ -705,7 +705,7 @@ def next_admin_invoice(fund: Fund, as_of: date) -> dict:
     end = quarter_bounds(start)[1]
     arrears_end = start - timedelta(days=1)
     arrears_start = max(quarter_bounds(arrears_end)[0], eff) if arrears_end >= eff else None
-    q = fund.quarters.filter(nav__isnull=False, gp_approved__isnull=False).first()
+    q = approved_nav_on(fund, max(start, as_of))
     nav = q.nav if q else D(0)
     notices = notices_in_period(fund, arrears_start, arrears_end) if arrears_start else 0
     onboard = onboardings_in_period(fund, arrears_start, arrears_end) if arrears_start else 0
@@ -717,9 +717,16 @@ def next_admin_invoice(fund: Fund, as_of: date) -> dict:
             'arrears_end': arrears_end, 'nav': nav, 'nav_quarter': q}
 
 
+def approved_nav_on(fund: Fund, on: date):
+    """The most recently approved NAV on a date (FAA Annex B 1.2): the quarter whose NAV the GP had
+    approved by then. An invoice issued before a quarter's approval uses the previous quarter."""
+    return fund.quarters.filter(nav__isnull=False, gp_approved__isnull=False,
+                                gp_approved__lte=on).order_by('-quarter_end').first()
+
+
 def invoice_view(inv, as_of: date) -> dict:
     overdue = days_overdue(FAA_SCHEDULE, inv.issued, inv.paid or as_of)
-    return {'invoice': inv, 'overdue_days': overdue,
+    return {'invoice': inv, 'overdue_days': overdue, 'nav_quarter': approved_nav_on(inv.fund, inv.issued),
             'late_interest': late_interest(FAA_SCHEDULE, inv.total, overdue)}
 
 
